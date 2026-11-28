@@ -8,6 +8,9 @@ From Stdlib Require Import Lia.
 From Stdlib Require Import Sorting.Permutation.
 From Stdlib Require Import ProofIrrelevance.
 
+From ExtLib Require Import Monad.
+From ExtLib Require Import MonadExc.
+
 Class DecProp (P : Prop) := dec : { P } + { ~ P } .
 
 Arguments dec _ {_}.
@@ -129,6 +132,13 @@ Defined.
 Instance dec_eq_opt {A} `{forall (x y : A), DecProp (x = y)} (x y : option A) : DecProp (x = y) :=
   mk_dec_eq.
 
+Instance dec_eq_opt_None {A} (x : option A) : DecProp (x = None) | 0.
+Proof.
+  destruct x.
+  - right. discriminate.
+  - left. reflexivity.
+Defined.
+
 Instance dec_eq_pair {A B}
   `{forall (x y : A), DecProp (x = y)}
   `{forall (x y : B), DecProp (x = y)}
@@ -241,10 +251,10 @@ Proof.
   - right. rewrite <- Forall_forall. assumption.
 Defined.
 
-Definition assert_dec {E} (P : Prop) `{ DecProp P } (err : E) : sum E P :=
+Definition assert_dec {M E} `{ Monad M, MonadExc E M } (P : Prop) `{ DecProp P } (err : E) : M P :=
   match dec P with
-  | right _ => inl err
-  | left prf => inr prf
+  | right _ => raise err
+  | left prf => ret prf
   end.
 
 Definition opt_dec (P : Prop) `{DecProp P} : option P :=

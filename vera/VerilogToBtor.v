@@ -5,11 +5,14 @@ From Stdlib Require Import List.
 
 From Equations Require Import Equations.
 
+From ExtLib Require Import Data.Monads.EitherMonad.
+From ExtLib Require Import Data.Monads.StateMonad.
 From ExtLib Require Import Programming.Show.
-From ExtLib Require Import Structures.Traversable.
 From ExtLib Require Import Structures.Functor.
-From ExtLib Require Import Structures.Monads.
 From ExtLib Require Import Structures.MonadExc.
+From ExtLib Require Import Structures.MonadState.
+From ExtLib Require Import Structures.Monads.
+From ExtLib Require Import Structures.Traversable.
 
 From vera Require Import Common.
 From vera Require Import Tactics.
@@ -26,9 +29,12 @@ Derive NoConfusion for V.type V.expression.
 
 Import EqNotations.
 Import MonadLetNotation.
+Import MonadState (modify).
 Import ListNotations.
 Local Open Scope monad_scope.
 Local Open Scope string.
+
+#[local] Existing Instance Monad_stateT.
 
 Coercion V.Logic : positive >-> Verilog.type.
 
@@ -139,28 +145,96 @@ Equations transfer_expr {venv t} (e : @V.expression venv t) : result (@ABtor2.ex
 }.
 Solve All Obligations with lia.
 
-Equations transfer_module_item {venv} (e : @Verilog.module_item venv) : result (list (@ABtor2.node (transfer_env venv))) := {
-  | V.Initial (V.BlockingAssign (V.AssignVar lhs wt_lhs) wf rhs) =>
-    let* rhs' := transfer_expr rhs in
-    inr [
-      ABtor2.StateDecl (Var.varName lhs) _ (transfer_env_valid wt_lhs);
-      ABtor2.StateInit (Var.varName lhs) rhs' (transfer_env_valid wt_lhs)
-    ]
-  | V.AlwaysComb (V.BlockingAssign (V.AssignVar lhs wt_lhs) wf rhs) =>
-    let* rhs' := transfer_expr rhs in
-    inr [ABtor2.Operator (Var.varName lhs) rhs' (transfer_env_valid wt_lhs)]
-  | V.AlwaysFF (V.NonblockingAssign (V.AssignVar lhs wt_lhs) wf rhs) =>
-    let* rhs' := transfer_expr rhs in
-    inr [ABtor2.StateNext (Var.varName lhs) rhs' (transfer_env_valid wt_lhs)]
-  | V.ConcurrentAssertion expr =>
-    let* expr' := transfer_expr (V.UnaryOp V.UnaryNot expr) in
-    inr [ABtor2.Bad expr']
-  | mi => inl ("Unexpected module item in btor translation: " ++ to_string mi)
+Record partial_state {benv} := {
+  pstateSort : Btor2.Sort.t;
+  pstateInit : option (ABtor2.expr pstateSort);
+  pstateNext : option (ABtor2.expr pstateSort);
 }.
 
-Definition transfer_module_body {venv} (mis : list Verilog.module_item) : result (list (@ABtor2.node (transfer_env venv))) :=
-  let* nodess := mapT transfer_module_item mis in
-  inr (List.concat nodess).
+Record btor_partial {benv} := {
+  operators : StrMap.t ABtor2.operatorVar;
+  states : StrMap.t partial_state;
+  properties : list (ABtor2.expr (Btor2.Sort.BitVec 1))
+}.
+
+Definition btor_partialM {benv} := stateT btor_partial result.
+
+Definition set_initial {benv s} (name : Btor2.name) (expr : ABtor2.expr s) : btor_partialM unit :=
+  let* st := get (m := btor_partialM) in
+  match StrMap.find name (states st) with
+  | None =>
+      assert_dec (benv name = Some s) ("Invalid sort for " ++ name);;
+      put (T:=btor_partial) {|
+        states := StrMap.add name {|
+          pstateInit := Some expr;
+          pstateNext := None;
+        |} (states st);
+        operators := operators st; properties := properties st
+      |}
+  | Some var =>
+    assert_dec (pstateInit var = None) ("Double initialisation of " ++ name);;
+    let* sorts_eq := assert_dec (pstateSort var = s) ("Conflicting sorts at init and next for " ++ name) in
+    put (T:=btor_partial) {|
+      states := StrMap.add name {|
+        pstateInit := Some expr;
+        pstateNext := rew [fun t => option (ABtor2.expr t)] sorts_eq in pstateNext var;
+      |} (states st);
+      operators := operators st; properties := properties st
+    |}
+  end.
+
+Definition set_next {benv s} (name : Btor2.name) (expr : ABtor2.expr s) : btor_partialM unit :=
+  let* st := get (m := btor_partialM) in
+  let* init :=
+    match StrMap.find name (states st) with
+    | None =>
+        assert_dec (benv name = Some s) ("Invalid sort for " ++ name);;
+        ret None
+    | Some var =>
+        assert_dec (pstateNext var = None) ("Multiple next-state assignments to " ++ name);;
+        let* sorts_eq := assert_dec (pstateSort var = s) ("Conflicting sorts at init and next for " ++ name) in
+        ret (rew [fun t => option (ABtor2.expr t)] sorts_eq in pstateInit var)
+    end in
+  put (T:=btor_partial) {|
+    states := StrMap.add name {| pstateInit := init; pstateNext := Some expr |} (states st);
+    operators := operators st; properties := properties st
+  |}.
+
+Definition set_operator {benv} (op : @ABtor2.operatorVar benv) : btor_partialM unit :=
+  let* st := get (m := btor_partialM) in
+  let name := ABtor2.operatorName op in
+  assert_dec (StrMap.find name (operators st) = None) ("Multiple operator assignments to " ++ name);;
+  put (T:=btor_partial) {|
+    operators := StrMap.add name op (operators st);
+    states := states st; properties := properties st
+  |}.
+
+Equations transfer_module_item {venv} : @Verilog.module_item venv -> @btor_partialM (transfer_env venv) unit := {
+  | V.Initial (V.BlockingAssign (V.AssignVar lhs wt_lhs) wf rhs) =>
+    let* rhs' := lift (transfer_expr rhs) in
+    set_initial (Var.varName lhs) rhs'
+  | V.AlwaysFF (V.NonblockingAssign (V.AssignVar lhs wt_lhs) wf rhs) =>
+    let* rhs' := lift (transfer_expr rhs) in
+    set_next (Var.varName lhs) rhs'
+  | V.AlwaysComb (V.BlockingAssign (V.AssignVar lhs wt_lhs) wf rhs) =>
+    let* rhs' := lift (transfer_expr rhs) in
+    set_operator {|
+      ABtor2.operatorName := Var.varName lhs;
+      ABtor2.operatorExpr := rhs';
+      ABtor2.operatorWf := transfer_env_valid wt_lhs
+    |}
+  | V.ConcurrentAssertion expr =>
+    let* expr' := lift (transfer_expr expr) in
+    let* st := get (m := btor_partialM) in
+    put (T:=btor_partial) {|
+      properties := ABtor2.Not expr' :: properties st;
+      operators := operators st; states := states st
+    |}
+  | mi => raise ("Unexpected module item in btor translation: " ++ to_string mi)
+}.
+
+Definition transfer_module_body {venv} (mis : list Verilog.module_item) : @btor_partialM (transfer_env venv) unit :=
+  mapT transfer_module_item mis;; ret tt.
 
 Definition verilog_to_btor {i o} (v : V.vmodule i o) : result ABtor2.btor :=
   let env := transfer_env (V.modEnv v) in
