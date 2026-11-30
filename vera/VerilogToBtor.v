@@ -236,10 +236,41 @@ Equations transfer_module_item {venv} : @Verilog.module_item venv -> @btor_parti
 Definition transfer_module_body {venv} (mis : list Verilog.module_item) : @btor_partialM (transfer_env venv) unit :=
   mapT transfer_module_item mis;; ret tt.
 
-Definition verilog_to_btor {i o} (v : V.vmodule i o) : result ABtor2.btor :=
-  let env := transfer_env (V.modEnv v) in
-  let* body := transfer_module_body (V.modBody v) in
+#[program]
+Definition state_of_partial {benv} (name : Btor2.name) (p : partial_state) : result ABtor2.stateVar :=
+  match p with
+  | {| pstateInit := None |} => inl "Missing state init"
+  | {| pstateNext := None |} => inl "Missing state next"
+  | {| pstateInit := Some init ; pstateNext := Some next |} =>
+    let* wf := assert_dec (benv name = Some (pstateSort p)) "Invalid sort in state" in
+    inr {|
+      ABtor2.stateName := name;
+      ABtor2.stateSort := pstateSort p;
+      ABtor2.stateInit := init;
+      ABtor2.stateNext := next;
+      ABtor2.stateWf := wf
+    |}
+  end.
+
+#[program]
+Definition btor_of_partial {benv} (inputs : list Btor2.name) (p : @btor_partial benv) : result ABtor2.btor :=
+  let* states := mapT (uncurry state_of_partial) (StrMap.elements (states p)) in
+  let ops := map snd (StrMap.elements (operators p)) in
+  let* unique := assert_dec (NoDup (inputs ++ map ABtor2.stateName states ++ map ABtor2.operatorName ops))
+    "Duplicate BTOR name" in
+  let* inputs_wf := assert_dec (Forall (fun n => exists s, benv n = Some s) inputs)
+    "Undeclared BTOR input" in
   inr {|
-    ABtor2.btorEnv := env;
-    ABtor2.btorBody := body
+    ABtor2.btorInputs := inputs;
+    ABtor2.btorOperators := ops;
+    ABtor2.btorStates := states;
+    ABtor2.btorProperties := properties p;
+    ABtor2.btorNoDupNames := unique;
+    ABtor2.btorInputsWf := inputs_wf;
   |}.
+Next Obligation. (* No undefined vars *) Admitted.
+
+Definition verilog_to_btor {i o} (v : V.vmodule i o) : result ABtor2.btor :=
+  let* partial := execStateT (transfer_module_body (V.modBody v))
+    {| operators := StrMap.empty _; states := StrMap.empty _; properties := [] |} in
+  btor_of_partial (map Var.varName (V.module_inputs v)) partial.
