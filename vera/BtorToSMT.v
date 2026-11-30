@@ -34,7 +34,7 @@ Import EqNotations.
 Local Open Scope monad_scope.
 Local Open Scope program_scope.
 
-Coercion Npos : positive >-> N.
+#[local] Coercion Npos : positive >-> N.
 
 Implicit Types (env : Btor2.environment).
 

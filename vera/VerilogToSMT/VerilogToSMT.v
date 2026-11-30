@@ -46,7 +46,7 @@ Local Open Scope monad_scope.
 
 Implicit Types (env : Verilog.environment).
 
-Coercion Npos : positive >-> N.
+#[local] Coercion Npos : positive >-> N.
 
 Local Definition smtname := nat.
 Local Definition width := N.

@@ -38,6 +38,8 @@ Local Open Scope list.
 Local Open Scope monad_scope.
 Local Open Scope verilog_scope.
 
+#[local] Coercion Npos : positive >-> N.
+
 Inductive VarTag := VerilogLeft | VerilogRight.
 
 Definition tag_choose {A} t (x1 x2 : A) : A :=

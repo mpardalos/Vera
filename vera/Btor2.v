@@ -78,7 +78,7 @@ Module NameSet := StrSet.
 
 Definition environment := name -> option Sort.t.
 
-Coercion Npos : positive >-> N.
+#[local] Coercion Npos : positive >-> N.
 
 Implicit Types (env : environment).
 Existing Class environment.

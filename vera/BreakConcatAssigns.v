@@ -29,6 +29,8 @@ Local Open Scope string.
 Local Open Scope list.
 Local Open Scope verilog_scope.
 
+#[local] Coercion Npos : positive >-> N.
+
 Import EqNotations.
 Import SigTNotations.
 Arguments N.add _ _ : simpl never.

@@ -40,6 +40,8 @@ Import Verilog.Notations.
 Local Open Scope list.
 Local Open Scope verilog_scope.
 
+#[local] Coercion Npos : positive >-> N.
+
 Lemma arithmeticop_to_smt_value ρ op w (smt_lhs smt_rhs : SMTLib.term (SMTLib.Sort_BitVec w)) :
     eval_arithmeticop op (XBV.from_bv (SMTLib.interp_term ρ smt_lhs)) (XBV.from_bv (SMTLib.interp_term ρ smt_rhs))
       = XBV.from_bv (SMTLib.interp_term ρ (arithmeticop_to_smt op smt_lhs smt_rhs)).

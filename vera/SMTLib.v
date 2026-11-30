@@ -16,7 +16,7 @@ Import EqNotations.
 Import List.ListNotations.
 Local Open Scope list.
 
-Coercion Npos : positive >-> N.
+#[local] Coercion Npos : positive >-> N.
 
 Inductive sort : Set :=
 | Sort_Bool

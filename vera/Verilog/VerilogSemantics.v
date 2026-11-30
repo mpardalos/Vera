@@ -45,7 +45,7 @@ Set Bullet Behavior "Strict Subproofs".
 Arguments N.add _ _ : simpl never.
 Arguments N.sub _ _ : simpl never.
 
-Coercion Npos : positive >-> N.
+#[local] Coercion Npos : positive >-> N.
 
 Implicit Types (env : environment).
 
