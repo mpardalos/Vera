@@ -121,7 +121,7 @@ Definition verilog_to_smt_var (t : VarTag) (var : Var.t) : SMTLib.const_sym :=
 Definition smt_to_verilog_var (sym : SMTLib.const_sym) : option (VarTag * Var.t)  :=
   let* (t, name) := untag_name (SMTLib.symName sym) in
   let* w := match SMTLib.symSort sym with
-            | SMTLib.Sort_BitVec (Npos w) => Some w
+            | SMTLib.Sort_BitVec w => Some w
 	    | _ => None
 	    end in
   Some (t, Var.MkVariable name w).
@@ -172,10 +172,10 @@ Proof.
 Qed.
 
 Equations valuation_of_executions : execution -> execution -> SMTLib.valuation := {
-  | e1, e2, {| SMTLib.symName := symName; SMTLib.symSort := SMTLib.Sort_BitVec (Npos w) |} with untag_name symName => {
+  | e1, e2, {| SMTLib.symName := symName; SMTLib.symSort := SMTLib.Sort_BitVec w |} with untag_name symName => {
     | Some (t, varName) =>
         XBV.to_bv_def false (tag_choose t e1 e2 (Var.MkVariable varName w))
-    | None => default (SMTLib.Sort_BitVec (Npos w))
+    | None => default (SMTLib.Sort_BitVec w)
   }
   | e1, e2, {| SMTLib.symSort := s |} => default s
 }.

@@ -161,29 +161,25 @@ Proof.
   - f_equal. apply IHbv.
 Qed.
 
+Lemma smtlib_interp_rewrite w1 w2 ρ (E : w1 = w2) t :
+  SMTLib.interp_term ρ (rew [fun n : positive => SMTLib.term (SMTLib.Sort_BitVec n)] E in t)
+   = rew [fun n : positive => BV.bitvector n] E in SMTLib.interp_term ρ t.
+Proof. subst. reflexivity. Qed.
+
 Lemma cast_from_to_value ρ w_from w_to smt_from :
-    (w_to > 0)%N ->
     SMTLib.interp_term ρ (cast_from_to w_from w_to smt_from) = convert_bv w_to (SMTLib.interp_term ρ smt_from).
 Proof.
-  intros Hnot_zero.
-  remember (SMTLib.interp_term ρ smt_from) as val_from eqn:Hinterp_from.
-  funelim (convert_bv w_to val_from); expect 3.
-  all: funelim (cast_from_to from to smt_from); expect 9.
-  all: autorewrite with bool_to_prop in *; try lia; expect 3.
-  all: clear Heqcall Heqcall0 Heq Heq0.
-  all: apply BV.of_bits_equal.
-  all: repeat destruct_rew.
+  funelim (cast_from_to w_from w_to smt_from); clear Heqcall.
+  all: rewrite smtlib_interp_rewrite; simp convert_bv.
+  all: destruct (dec (from < to)%N); cbn [convert_bv_clause_1]; try lia.
+  2: destruct (dec (from > to)%N).
+  3: assert (to = from) by lia; subst to.
+  all: cbn [convert_bv_clause_1_clause_2]; apply BV.of_bits_equal; repeat destruct_rew; simpl.
   - f_equal. f_equal. lia.
   - reflexivity.
-  - replace (1 + (from - 1) - 0)%N with from by lia.
-    apply bv_extr_full.
-    symmetry. apply BV.wf.
+  - replace (Npos (N.succ_pos (Pos.pred_N from - 0))) with (Npos from) by lia.
+    apply bv_extr_full. symmetry. apply BV.wf.
 Qed.
-
-Lemma smtlib_interp_rewrite w1 w2 ρ (E : w1 = w2) t : 
-  SMTLib.interp_term ρ (rew [fun n : N => SMTLib.term (SMTLib.Sort_BitVec n)] E in t)
-   = rew [fun n => BV.bitvector n] E in SMTLib.interp_term ρ t.
-Proof. subst. reflexivity. Qed.
 
 Lemma smt_select_bit_value ρ w (smt_vec : SMTLib.term (SMTLib.Sort_BitVec w)) (idx : N) :
     (idx < w)%N ->
@@ -191,9 +187,8 @@ Lemma smt_select_bit_value ρ w (smt_vec : SMTLib.term (SMTLib.Sort_BitVec w)) (
       = XBV.from_bv (SMTLib.interp_term ρ (smt_select_bit smt_vec idx)).
 Proof.
   intros Hbound.
-  unfold smt_select_bit in *. simpl.
-  rewrite smtlib_interp_rewrite.
-  simpl. rewrite N.add_sub. simpl.
+  unfold smt_select_bit. rewrite smtlib_interp_rewrite. cbn [SMTLib.interp_term].
+  generalize (N.sub_diag idx). generalize (idx - idx)%N. intros n ->.
   apply XBV.extr_no_exes.
   lia.
 Qed.
@@ -239,9 +234,6 @@ Proof.
   - (* bitwiseop *)
     apply bitwiseop_to_smt_value.
   - (* shiftop *)
-    rename_match (@eq N _ _) into Hwidth_eq.
-    injection Hwidth_eq as Ewidth. subst w2.
-    rewrite (proof_irrelevance _ Hwidth_eq eq_refl). simpl.
     apply shiftop_to_smt_value.
   - (* unop *)
     apply unaryop_to_smt_value.
@@ -250,11 +242,7 @@ Proof.
   - (* Range select *)
     unfold verilog_smt_match_states_partial in Hmatch.
     simpl.
-    rewrite smtlib_interp_rewrite, <- (map_subst (@XBV.from_bv)).
-    cbn [SMTLib.interp_term].
     rewrite <- XBV.extr_no_exes by lia.
-    rewrite (f_equal_dep XBV.xbv
-      (fun width => XBV.extr (XBV.from_bv (SMTLib.interp_term ρ (var_to_smt tag var))) lo width)).
     change (RegisterState.get_slice regs (Slice.Mk var hi lo wf) =
       RegisterState.get_slice (execution_of_valuation tag ρ) (Slice.Mk var hi lo wf)).
     apply RegisterState.get_slice_match. exact Hmatch.
@@ -292,7 +280,7 @@ Proof.
     apply XBV.bitOf_ext. intros bit_idx Hbit_idx.
     apply (Hmatch (Location.Mk var bit_idx)).
     apply LocationSet.of_variable_spec. auto.
-  - rewrite cast_from_to_value by lia.
+  - rewrite cast_from_to_value.
     apply convert_no_exes.
 Qed.
 

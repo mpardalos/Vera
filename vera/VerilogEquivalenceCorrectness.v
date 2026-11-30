@@ -158,9 +158,8 @@ Lemma mk_inputs_same_spec : forall inputs,
 Proof.
   intros ?. induction inputs.
   all: simp mk_inputs_same.
-  - apply term_reflect_true.
-    setoid_rewrite smt_all_same_values_empty_iff.
-    trivial.
+  - intros ρ. rewrite smt_all_same_values_empty_iff.
+    apply term_reflect_true.
   - intros. simp mk_inputs_same in *.
     setoid_rewrite VarSet.of_list_cons.
     setoid_rewrite smt_all_same_values_add.
@@ -183,9 +182,8 @@ Lemma mk_outputs_distinct_spec outputs :
 Proof.
   induction outputs.
   - simp mk_outputs_distinct.
-    apply term_reflect_false.
-    intros ρ [].
-    VarSet.setdec.
+    intros ρ. rewrite (term_reflect_false ρ). split; [contradiction|].
+    intros [var [Hin _]]. apply VarSet.In_of_list in Hin. exact Hin.
   - intros.
     simp mk_outputs_distinct.
     setoid_rewrite VarSet.of_list_cons.

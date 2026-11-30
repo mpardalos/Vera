@@ -72,12 +72,8 @@ Proof.
     reflexivity.
   - destruct slice.
     simp assign_target_to_smt in Htarget_smt. inv Htarget_smt.
-    rewrite smtlib_interp_rewrite, <- (map_subst (@XBV.from_bv)).
     cbn [SMTLib.interp_term].
-    rewrite <- XBV.extr_no_exes by lia.
-    rewrite (f_equal_dep XBV.xbv
-      (fun width => XBV.extr (XBV.from_bv (SMTLib.interp_term ρ (var_to_smt tag var))) lo width)).
-    reflexivity.
+    apply XBV.extr_no_exes. lia.
   - erewrite IHtarget1 by reflexivity.
     erewrite IHtarget2 by reflexivity.
     exact (XBV.concat_no_exes (Npos w1) (Npos w2) _ _).

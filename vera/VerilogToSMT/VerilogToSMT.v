@@ -5,7 +5,8 @@ From Stdlib Require Import List.
 From Stdlib Require Import Program.
 From Stdlib Require Import Psatz.
 From Stdlib Require Import String.
-From Stdlib Require Import ZArith.
+From Stdlib Require Import NArith.
+From Stdlib Require Import PArith.
 From Stdlib Require Import Sorting.Permutation.
 
 From Equations Require Import Equations.
@@ -49,14 +50,13 @@ Implicit Types (env : Verilog.environment).
 #[local] Coercion Npos : positive >-> N.
 
 Local Definition smtname := nat.
-Local Definition width := N.
+Local Definition width := positive.
 
 Local Obligation Tactic := intros.
-Equations cast_from_to (from to: N) (t : SMTLib.term (Sort_BitVec from)) : SMTLib.term (Sort_BitVec to) :=
-  cast_from_to from 0 t => SMTLib.Term_BVLit _ (BV.of_bits []);
-  cast_from_to from to t with dec (from < to)%N => {
-    | left lt => rew [fun n => SMTLib.term (Sort_BitVec n)] _ in SMTLib.Term_BVConcat (SMTLib.Term_BVLit _ (BV.zeros (to - from))) t
-    | right ge => rew [fun n => SMTLib.term (Sort_BitVec n)] _ in SMTLib.Term_BVExtract (to - 1) 0 _ t
+Equations cast_from_to (from to: positive) (t : SMTLib.term (Sort_BitVec from)) : SMTLib.term (Sort_BitVec to) :=
+  cast_from_to from to t with dec (from < to)%positive => {
+    | left lt => rew [fun n => SMTLib.term (Sort_BitVec n)] _ in SMTLib.Term_BVConcat (SMTLib.Term_BVLit _ (BV.zeros (to - from)%positive)) t
+    | right ge => rew [fun n => SMTLib.term (Sort_BitVec n)] _ in SMTLib.Term_BVExtract (Pos.pred_N to) N0 _ t
     }
 .
 Next Obligation. lia. Qed.
@@ -69,7 +69,7 @@ Definition static_value {env w} (expr : Verilog.expression w) : option N :=
   | _ => None
   end.
 
-Definition statically_in_bounds {env w} (max_val : N) (expr : Verilog.expression (Verilog.Logic w)) : Prop :=
+Definition statically_in_bounds {env w} (max_val : positive) (expr : Verilog.expression (Verilog.Logic w)) : Prop :=
   opt_prop (fun v => v < max_val)%N (static_value expr) \/ ((2 ^ w) < max_val)%N.
 
 Definition smt_var_info : Type := (smtname * width).
@@ -84,7 +84,7 @@ Section expr_to_smt.
     (vec_smt : SMTLib.term (Sort_BitVec w))
     (idx : N)
     : SMTLib.term (Sort_BitVec 1):=
-    rew [fun n => SMTLib.term (SMTLib.Sort_BitVec n)] (N.add_sub 1 idx) in
+    rew [fun n => SMTLib.term (SMTLib.Sort_BitVec n)] (f_equal N.succ_pos (N.sub_diag idx)) in
       SMTLib.Term_BVExtract idx idx (N.le_refl idx) vec_smt.
 
   Equations arithmeticop_to_smt {w} :
@@ -167,7 +167,7 @@ Section expr_to_smt.
   .
 
   Definition conditional_to_smt {w_val}
-    (cond_type : N) (cond : SMTLib.term (Sort_BitVec cond_type)) (ifT ifF : SMTLib.term (Sort_BitVec w_val))
+    (cond_type : positive) (cond : SMTLib.term (Sort_BitVec cond_type)) (ifT ifF : SMTLib.term (Sort_BitVec w_val))
     : SMTLib.term (Sort_BitVec w_val) :=
     SMTLib.Term_ITE
       (SMTLib.Term_Not (SMTLib.Term_Eq cond (SMTLib.Term_BVLit _ (BV.zeros cond_type))))
@@ -205,14 +205,13 @@ Section expr_to_smt.
     expr_to_smt (Verilog.Replication _ _) :=
       raise "Unexpected replication in VerilogToSMT stage"%string ;
     expr_to_smt (@Verilog.Conditional _ w_val w_cond cond ifT ifF) :=
-      let cond_type := Npos w_cond in
       let* cond_smt := expr_to_smt cond in
       let* ifT_smt := expr_to_smt ifT in
       let* ifF_smt := expr_to_smt ifF in
-      ret (conditional_to_smt cond_type cond_smt ifT_smt ifF_smt);
+      ret (conditional_to_smt w_cond cond_smt ifT_smt ifF_smt);
     expr_to_smt (Verilog.RangeSelect (Slice.Mk vec hi lo wf) _) :=
       let vec_smt := var_to_smt vec in
-      ret (rew [fun n => SMTLib.term (Sort_BitVec n)] _ in SMTLib.Term_BVExtract hi lo (proj1 wf) vec_smt);
+      ret (SMTLib.Term_BVExtract hi lo (proj1 wf) vec_smt);
     expr_to_smt (Verilog.BitSelect vec (Verilog.IntegerLiteral w xbv_idx) _) :=
       let vec_smt := var_to_smt vec in
       let* idx := opt_to_sum "Xs in BitSelect index"%string (XBV.to_N xbv_idx) in
@@ -230,14 +229,12 @@ Section expr_to_smt.
       ret (var_to_smt var)
   .
 
-  Next Obligation. rewrite N.succ_pos_spec. lia. Qed.
-
   Arguments N.add _ _ : simpl never.
   Arguments N.sub _ _ : simpl never.
 
   Equations assign_target_to_smt {env t} : Verilog.assign_target t -> result (SMTLib.term (type_to_sort t)) :=
     assign_target_to_smt (Verilog.AssignSlice (Slice.Mk var hi lo wf) _) :=
-      ret (rew [fun n => SMTLib.term (Sort_BitVec n)] _ in SMTLib.Term_BVExtract hi lo (proj1 wf) (var_to_smt var));
+      ret (SMTLib.Term_BVExtract hi lo (proj1 wf) (var_to_smt var));
     assign_target_to_smt (Verilog.AssignBit (Location.Mk vec idx) wf _) :=
       let vec_smt := var_to_smt vec in
       ret (smt_select_bit vec_smt idx);
@@ -248,8 +245,6 @@ Section expr_to_smt.
       let* e2_smt := assign_target_to_smt e2 in
       ret (SMTLib.Term_BVConcat e1_smt e2_smt);
   .
-
-  Next Obligation. rewrite N.succ_pos_spec. lia. Qed.
 
   Equations transfer_module_item {env} : Verilog.module_item -> result (SMTLib.term Sort_Bool) :=
     transfer_module_item (Verilog.Initial _) :=
