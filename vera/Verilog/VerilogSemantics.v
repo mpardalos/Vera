@@ -1527,14 +1527,24 @@ Module CombinationalOnly.
     xor_bit X _ := X;
     xor_bit _ X := X.
 
-  Definition divmod_undefined {n} : XBV.xbv n. Admitted.
-
   Equations eval_arithmeticop {n} (op : Verilog.arithmeticop) : XBV.xbv n -> XBV.xbv n -> XBV.xbv n :=
     eval_arithmeticop Verilog.ArithmeticPlus l r := bv_binop (@BV.bv_add _) l r;
     eval_arithmeticop Verilog.ArithmeticMinus l r := bv_binop (fun bvl bvr => BV.bv_add bvl (BV.bv_neg bvr)) l r;
     eval_arithmeticop Verilog.ArithmeticStar l r := bv_binop (@BV.bv_mult _) l r;
-    eval_arithmeticop Verilog.ArithmeticSlash l r := divmod_undefined;
-    eval_arithmeticop Verilog.ArithmeticPercent l r := divmod_undefined;
+    eval_arithmeticop Verilog.ArithmeticSlash l r :=
+      opt_def (XBV.exes n) (
+        let* l_N := XBV.to_N l in
+        let* r_N := XBV.to_N r in
+        if N.eqb r_N 0%N
+        then None
+        else Some (XBV.from_bv (BV.of_N (l_N / r_N)%N)));
+    eval_arithmeticop Verilog.ArithmeticPercent l r :=
+      opt_def (XBV.exes n) (
+        let* l_N := XBV.to_N l in
+        let* r_N := XBV.to_N r in
+        if N.eqb r_N 0%N
+        then None
+        else Some (XBV.from_bv (BV.of_N (N.modulo l_N r_N)%N)));
   .
 
   Definition of_bool {n} (b : bool) : XBV.xbv n :=
