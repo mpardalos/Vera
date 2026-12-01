@@ -56,20 +56,8 @@ let btor_to_smt btor_filename smt_basename =
   write (smt_basename ^ ".induction.smt2") SMTPP.SMTLib.query induction
 
 let btor_certificate_to_smt original_filename certificate_filename =
-  let original = ParseBtor2.parse_file original_filename in
-  let certificate = ParseBtor2.parse_file certificate_filename in
-  let queries = unpack (Vera.get_certificate_check_queries original certificate) in
-  let smt_basename = Filename.remove_extension certificate_filename in
-  List.iter
-    (fun (suffix, query) ->
-      write (smt_basename ^ suffix ^ ".smt2") SMTPP.SMTLib.query query)
-    [
-      (".certificate-basecase", queries.certificate_basecase);
-      (".certificate-induction", queries.certificate_induction);
-      (".refinement-properties", queries.refinement_properties);
-      (".refinement-reset", queries.refinement_reset);
-      (".refinement-transition", queries.refinement_transition);
-    ]
+  ignore (BtorCheck.queries original_filename certificate_filename
+            (Filename.remove_extension certificate_filename))
 
 let compare ~solver ~dump_query filename1 filename2 =
   let query_result =
@@ -207,6 +195,26 @@ let btor_certificate_query_cmd =
   in
   btor_certificate_to_smt original certificate
 
+let btor_check_cmd =
+  let open Cmdliner.Term.Syntax in
+  Cmd.v (Cmd.info "btor-check" ~doc:"Model check a BTOR2 file and check its safety certificate")
+  @@
+  let+ model = Arg.(required & pos 0 (some file) None & info [] ~docv:"MODEL")
+  and+ checker = Arg.(required & opt (some string) None & info ["model-checker"]
+      ~docv:"PROGRAM" ~doc:"Executable using the rIC3 witness and exit-code convention.")
+  and+ solver = Arg.(required & opt (some (enum ["z3", `Z3; "cvc5", `Cvc5; "bitwuzla", `Bitwuzla]))
+      None & info ["solver"] ~docv:"SOLVER" ~doc:"SMT solver for certificate obligations.")
+  and+ out = Arg.(value & opt (some string) None & info ["output-dir"]
+      ~docv:"DIR" ~doc:"New artifact directory (default MODEL.check).")
+  in
+  let dir = Option.value ~default:(model ^ ".check") out in
+  let code =
+    try BtorCheck.check model checker solver dir with
+    | (Failure _ | Sys_error _ | Unix.Unix_error _ | ParseBtor2.Parse_error _) as err ->
+        Printf.eprintf "%s\n%!" (Printexc.to_string err); 2
+  in
+  if code <> 0 then exit code
+
 let vera_cmd =
   let envs = [
     Cmd.Env.info "VERA_MAX_MEMORY"
@@ -215,7 +223,7 @@ let vera_cmd =
   ] in
   Cmd.group (Cmd.info "vera" ~envs)
     [ lower_cmd; compare_cmd; verilog_to_btor_cmd; btor_query_cmd;
-      btor_certificate_query_cmd ]
+      btor_certificate_query_cmd; btor_check_cmd ]
 
 let () =
   (match Sys.getenv_opt "VERA_TRACE" with

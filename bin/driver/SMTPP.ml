@@ -34,7 +34,9 @@ module SMTLib = struct
     | BVShl -> fprintf fmt "bvshl"
     | BVShr -> fprintf fmt "bvlshr"
 
-  let rec term fmt = function
+  let rec print_term var fmt =
+    let term = print_term var in
+    function
     | Term_Const sym -> var fmt sym
     | Term_Eq (_s, l, r) ->
         fprintf fmt "(= %a %a)" term l term r
@@ -95,17 +97,24 @@ module SMTLib = struct
   let declaration fmt sym =
     fprintf fmt "(declare-const %a %a)" varName sym.symName sort sym.symSort
 
-  let assertion fmt t = fprintf fmt "(assert %a)" term t
+  module Names = Set.Make(String)
+
+  let assertion var fmt t = fprintf fmt "(assert %a)" (print_term var) t
 
   let raw_query fmt (query : query) =
-    pp_print_list
-      declaration
-      fmt
-      (collect_declarations query |> SMTVarSet.to_seq |> List.of_seq)
+    let symbols = SMTVarSet.elements (collect_declarations query) in
+    let names = List.fold_left (fun names sym -> Names.add sym.symName names) Names.empty symbols in
+    (* Plain identifiers work in Bitwuzla. Only overloaded symbols need a sort. *)
+    let reference =
+      if Names.cardinal names = List.length symbols then
+        (fun fmt sym -> varName fmt sym.symName)
+      else var
+    in
+    pp_print_list declaration fmt symbols
       ~pp_sep:pp_force_newline;
     pp_force_newline fmt ();
     pp_force_newline fmt ();
-    pp_print_list assertion fmt query
+    pp_print_list (assertion reference) fmt query
       ~pp_sep:pp_force_newline
 
   let query fmt (query : query) =

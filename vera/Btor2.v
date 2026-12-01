@@ -584,38 +584,6 @@ Module Raw.
       end eq_refl
   }.
 
-    (* Definition node_of_abstract {env} (n : Abstract.node) : node :=
-     *   match n with
-     *   | Abstract.StateDecl n s wf => StateDecl n s
-     *   | @Abstract.StateInit _ s n e wf => StateInit s n (expr_of_abstract e)
-     *   | @Abstract.StateNext _ s n e wf => StateNext s n (expr_of_abstract e)
-     *   | @Abstract.Operator _ s n e wf => Operator s n (expr_of_abstract e)
-     *   | Abstract.Bad e => Bad (expr_of_abstract e)
-     *   end.
-
- *     Definition node_to_abstract env (nd : node) : result (@Abstract.node env) :=
-     *   match nd with
-     *   | StateDecl n s =>
-     *     let* wf := assert_dec (env n = Some s) "Invalid state decl"%string in
-     *     ret (Abstract.StateDecl n s wf)
-     *   | StateInit s n e =>
-     *     let* (s'; e') := expr_to_abstract e in
-     *     let* wf := assert_dec (env n = Some s') "Invalid state init"%string in
-     *     inr (Abstract.StateInit n e' wf)
-     *   | StateNext s n e =>
-     *     let* (s'; e') := expr_to_abstract e in
-     *     let* wf := assert_dec (env n = Some s') "Invalid state next"%string in
-     *     ret (Abstract.StateNext n e' wf)
-     *   | Operator s n e =>
-     *     let* (s'; e') := expr_to_abstract e in
-     *     let* wf := assert_dec (env n = Some s') "Invalid operator"%string in
-     *     ret (Abstract.Operator n e' wf)
-     *   | Bad e =>
-     *     let* (s'; e') := expr_to_abstract e in
-     *     let* eq := assert_dec (s' = BitVec 1) "Invalid bad node"%string in
-     *     ret (Abstract.Bad (rew eq in e'))
-     *   end. *)
-
     Definition add_name (n : name) (s : Sort.t) (env : environment) : environment :=
       fun n' => if String.eqb n n' then Some s else env n'.
 
@@ -629,11 +597,82 @@ Module Raw.
       | [] => fun _ => None
       end.
 
-    Definition of_abstract (b : Abstract.btor) : btor.
-    Admitted.
+  Section model_conversion.
+    Import Abstract (stateName, stateSort, operatorName, operatorSort).
 
-    Definition to_abstract (b : btor) : result Abstract.btor.
-    Admitted.
+    Definition of_abstract (b : Abstract.btor) : btor :=
+      let inputs := map_opt (fun n => option_map (StateDecl n) (Abstract.btorEnv b n))
+                            (Abstract.btorInputs b) in
+      let states := Abstract.btorStates b in
+      (inputs ++ map (fun st => StateDecl (stateName st) (stateSort st)) states ++
+       map (fun op => Operator (operatorSort op) (operatorName op)
+                               (expr_of_abstract (Abstract.operatorExpr op))) (Abstract.btorOperators b) ++
+       flat_map (fun st => [StateInit (stateSort st) (stateName st) (expr_of_abstract (Abstract.stateInit st));
+                            StateNext (stateSort st) (stateName st) (expr_of_abstract (Abstract.stateNext st))]) states ++
+       map (fun e => Bad (expr_of_abstract e)) (Abstract.btorProperties b))%list.
+
+    Definition lookup {A} (entries : list (name * A)) (n : name) :=
+      option_map snd (find (fun entry => String.eqb (fst entry) n) entries).
+
+    Lemma lookup_covered {A} (entries : list (name * A)) n v :
+      lookup entries n = Some v -> In n (map fst entries).
+    Proof.
+      unfold lookup. destruct (find (fun entry => String.eqb (fst entry) n) entries) as [[k value]|] eqn:Hfind; [|discriminate].
+      apply find_some in Hfind as [Hin Hkey]. cbn in Hkey.
+      apply String.eqb_eq in Hkey. subst n. intros _. exact (in_map fst _ _ Hin).
+    Qed.
+
+    Definition read_operator {env} '(n, s, e) : result (@Abstract.operatorVar env) :=
+      let* wf := assert_dec (env n = Some s) ("Invalid operator: " ++ n) in
+      let* body := expect_sort s (expr_to_abstract e) in
+      ret {| Abstract.operatorName := n; Abstract.operatorExpr := body; Abstract.operatorWf := wf |}.
+
+    Definition read_state {env} (inits nexts : list (name * expr)) '(n, s)
+        : result (name + @Abstract.stateVar env) :=
+      match lookup inits n, lookup nexts n with
+      | None, None => ret (inl n) (* An unconstrained declaration is an input. *)
+      | Some _, None => inl ("State has init but no next: " ++ n)
+      | init, Some next =>
+        let* wf := assert_dec (env n = Some s) ("Invalid state: " ++ n) in
+        (* Without an init, the initial value is unconstrained. *)
+        let* init := expect_sort s (expr_to_abstract (opt_def (ExprRef n) init)) in
+        let* next := expect_sort s (expr_to_abstract next) in
+        ret (inr {| Abstract.stateName := n; Abstract.stateInit := init;
+                    Abstract.stateNext := next; Abstract.stateWf := wf |})
+      end.
+
+    Definition read_updates (decls : list (name * Sort.t)) (updates : list (name * Sort.t * expr))
+        : result (list (name * expr)) :=
+      let* entries := mapT (fun '(n, s, e) =>
+        assert_dec (lookup decls n = Some s) ("Invalid state update: " ++ n);;
+        ret (n, e)) updates in
+      assert_dec (NoDup (map fst entries)) "Duplicate state update";;
+      ret entries.
+
+    Definition to_abstract (b : btor) : result Abstract.btor :=
+      let decls := map_opt (fun nd => match nd with StateDecl n s => Some (n, s) | _ => None end) b in
+      let ops := map_opt (fun nd => match nd with Operator s n e => Some (n, s, e) | _ => None end) b in
+      let bindings := (decls ++ map fst ops)%list in
+      let env := lookup bindings in
+      let* inits := read_updates decls
+        (map_opt (fun nd => match nd with StateInit s n e => Some (n, s, e) | _ => None end) b) in
+      let* nexts := read_updates decls
+        (map_opt (fun nd => match nd with StateNext s n e => Some (n, s, e) | _ => None end) b) in
+      let* vars := mapT (@read_state env inits nexts) decls in
+      let inputs := map_opt (fun v => match v with inl n => Some n | _ => None end) vars in
+      let states := map_opt (fun v => match v with inr st => Some st | _ => None end) vars in
+      let* operators := mapT (@read_operator env) ops in
+      let* props := mapT (fun e => expect_sort (BitVec 1) (@expr_to_abstract env e))
+                         (map_opt (fun nd => match nd with Bad e => Some e | _ => None end) b) in
+      let names := (inputs ++ map stateName states ++ map operatorName operators)%list in
+      let* unique := assert_dec (NoDup names) "Duplicate BTOR name" in
+      let* covered := assert_dec (incl (map fst bindings) names) "Missing BTOR declaration" in
+      let* inputs_wf := assert_dec (Forall (fun n => exists s, env n = Some s) inputs) "Undeclared input" in
+      ret {| Abstract.btorEnv := env; Abstract.btorInputs := inputs; Abstract.btorStates := states;
+             Abstract.btorOperators := operators; Abstract.btorProperties := props;
+             Abstract.btorNoDupNames := unique; Abstract.btorInputsWf := inputs_wf;
+             Abstract.btorNamesCovered := fun n s H => covered n (lookup_covered bindings n s H) |}.
+  End model_conversion.
 
     Section rename.
       Variable (m : name -> name).

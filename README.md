@@ -124,3 +124,51 @@ Running the benchmarks will create many Vera-compatible designs inside
 - `benchtest/` -- Benchmark suite (EPFL arithmetic benchmarks)
 - `flake.nix` -- Nix development environment
 - `Dockerfile` -- Docker setup for artifact evaluation
+
+## BTOR2 certificate checks
+
+Build with `dune build`. For a single model, choose a model checker executable,
+an SMT solver (`z3`, `cvc5`, or `bitwuzla`), and a fresh output directory.
+
+```bash
+_build/default/bin/main.exe btor-check samples/btor/cerbtora_example/model.btor2 \
+  --model-checker rIC3 --solver z3 --output-dir /tmp/vera-example
+```
+
+Vera invokes the checker as `PROGRAM MODEL COUNTEREXAMPLE CERTIFICATE`.
+An rIC3-compatible wrapper can select another engine or add checker arguments.
+Exit 10 must produce a counterexample, exit 20 must produce a BTOR2 safety
+certificate, and exit 0 with stdout `unknown` reports an inconclusive run.
+
+For a safety certificate, Vera writes five replayable SMT-LIB queries and runs
+the selected solver on each. A satisfiable obligation leaves a `.model` file
+with the solver's SAT response and model. The run directory also contains tool
+logs and `timings.tsv` with elapsed seconds for model checking, query generation,
+and each solver invocation. The default directory is `MODEL.check`.
+
+| Vera exit | Outcome |
+| --- | --- |
+| 0 | All five obligations were unsatisfiable |
+| 1 | A satisfiable obligation rejected the certificate |
+| 2 | An input, artifact, or tool error prevented completion |
+| 10 | Model checker produced a counterexample (saved without verification) |
+| 11 / 12 | Model checker / SMT solver returned unknown |
+
+For a batch run, pass files or directories of original models. Directories are
+searched recursively for `*.btor2`. The optional seeded generator adds small
+bitvector recurrences to the corpus and saves the generated inputs for replay.
+
+```bash
+python3 benchtest/btor_check.py samples/btor/even --fuzz 100 --seed 42 \
+  --vera _build/default/bin/main.exe --model-checker rIC3 --solver bitwuzla \
+  --output /tmp/vera-batch --jobs 4 --timeout 30
+```
+
+Each numbered case retains its artifacts and Vera log. `summary.csv` records
+the outcome and wall time per case, including errors and timeouts. The reported
+coverage denominator includes every model for which Vera recorded a safe
+model-checker result, including certificates it could not parse or check.
+
+Run `bash bin/tests/btor-check.sh` after building for the CLI regression cases.
+They exercise a real rIC3 counterexample and replay certificates through Z3,
+including a certificate that passes the base case and fails induction.

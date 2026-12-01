@@ -144,7 +144,12 @@ let () =
     | Vera.Inr model -> model
     | Vera.Inl error -> failwith error
   in
-  assert (Vera.Btor2.Raw.of_abstract abstract = raw);
+  (* The abstract model groups declarations, operators, updates, and properties. *)
+  let canonical = Parser.parse_string
+    "1 sort bitvec 1\n2 state 1\n3 zero 1\n4 not 1 2\n5 init 1 2 3\n6 next 1 2 4\n7 bad 4\n" in
+  let roundtrip = Vera.Btor2.Raw.of_abstract abstract in
+  assert (Format.asprintf "%a" Driver.Btor2PP.btor roundtrip =
+          Format.asprintf "%a" Driver.Btor2PP.btor canonical);
   List.iter (fun malformed ->
     match Vera.Btor2.Raw.to_abstract malformed with
     | Vera.Inl _ -> ()
