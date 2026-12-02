@@ -1,8 +1,9 @@
 (* The five obligations are the premises of certificate_check_sound. *)
 let queries original_file certificate_file prefix =
   let unpack = function Vera.Inl msg -> failwith msg | Vera.Inr x -> x in
-  let original = unpack (Vera.Btor2.Raw.to_abstract (ParseBtor2.parse_file original_file)) in
-  let certificate = unpack (Vera.prepare_certificate original (ParseBtor2.parse_file certificate_file)) in
+  let queries = unpack (Vera.get_certificate_check_queries
+                          (ParseBtor2.parse_file original_file)
+                          (ParseBtor2.parse_file certificate_file)) in
   let write name query =
     let path = prefix ^ "." ^ name ^ ".smt2" in
     Out_channel.with_open_text path (fun oc ->
@@ -10,11 +11,11 @@ let queries original_file certificate_file prefix =
           SMTPP.SMTLib.query query);
     name, path
   in
-  [ write "certificate-basecase" (Vera.query_init_state_bad certificate);
-    write "certificate-induction" (Vera.query_inductive_violation certificate);
-    write "refinement-properties" (Vera.query_refines_property original certificate);
-    write "refinement-reset" (Vera.query_refines_reset original certificate);
-    write "refinement-transition" (Vera.query_refines_transition original certificate) ]
+  [ write "certificate-basecase" queries.certificate_basecase;
+    write "certificate-induction" queries.certificate_induction;
+    write "refinement-properties" queries.refinement_properties;
+    write "refinement-reset" queries.refinement_reset;
+    write "refinement-transition" queries.refinement_transition ]
 
 let run program args stdout_path stderr_path =
   In_channel.with_open_bin "/dev/null" (fun input ->

@@ -294,17 +294,17 @@ Module Abstract.
     Definition is_next b (st0 st1 : State.t) :=
       Forall (has_state_next st0 st1) (btorStates b).
 
-    Definition is_valid_initial b st :=
-      is_valid b st /\ is_initial b st.
+    Notation is_valid_initial b st :=
+      (is_valid b st /\ is_initial b st).
 
-    Definition is_valid_next b (st0 st1 : State.t) :=
-      is_valid b st0 /\ is_valid b st1 /\ is_next b st0 st1.
+    Notation is_valid_next b st0 st1 :=
+      (is_valid b st0 /\ is_valid b st1 /\ is_next b st0 st1).
 
     Definition is_safe b st :=
       Forall (holds_prop st) (btorProperties b).
 
     Definition reachable_from b (st1 st2 : @State.t (btorEnv b)) : Prop :=
-      clos_trans (@State.t (btorEnv b)) (is_valid_next b) st1 st2.
+      clos_trans (@State.t (btorEnv b)) (fun st st' => is_valid_next b st st') st1 st2.
 
     Variant reachable (b : btor) : @State.t (btorEnv b) -> Prop :=
     | ReachableInitial st : is_valid_initial b st -> reachable b st

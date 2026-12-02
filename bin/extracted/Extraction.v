@@ -45,10 +45,6 @@ Extract Inlined Constant Pos.to_nat => "(fun x -> x)".
 
 Extract Inlined Constant List.flat_map => "List.concat_map".
 
-(* Report unsupported BTOR expressions when translated, not at startup. *)
-Extract Constant BtorToSMT.undef_term =>
-  "(fun _ -> failwith ""Unsupported expression in BTOR-to-SMT translation"")".
-
 (* Debug tracing — override extraction to print *)
 Extract Inlined Constant Common.traceBracket_ => "ExtractionUtils.my_rocq_traceBracket".
 Extract Inlined Constant Common.trace_ => "ExtractionUtils.my_rocq_trace".

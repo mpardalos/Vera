@@ -1,4 +1,5 @@
 From Stdlib Require Import BinNat.
+From Stdlib Require Extraction.
 From Stdlib Require Import ZArith.
 From Stdlib Require Import String.
 From Stdlib Require Import Ascii.
@@ -46,7 +47,89 @@ Definition transfer_sort (s : Btor2.Sort.t) : SMTLib.sort :=
   | Btor2.Sort.BitVec w => SMTLib.Sort_BitVec w
   end.
 
-Axiom undef_term : forall {s}, SMTLib.term (transfer_sort s).
+Section expressions.
+  Variable transfer_name : string -> string.
+
+  Definition transfer_ref {env s} (r : Btor2.Ref.t s) : SMTLib.const_sym :=
+    SMTLib.MkConstSym (transfer_name (Btor2.Ref.refName r)) (transfer_sort s).
+
+  Fixpoint transfer_expr {env s} (e : ABtor2.expr s) : SMTLib.term (transfer_sort s) :=
+    match e in ABtor2.expr t return SMTLib.term (transfer_sort t) with
+    | ABtor2.ExprRef r => SMTLib.Term_Const (transfer_ref r)
+    | ABtor2.Constant bv => SMTLib.Term_BVLit _ bv
+    | ABtor2.Eq lhs rhs => SMTLib.bool_to_bv (SMTLib.Term_Eq (transfer_expr lhs) (transfer_expr rhs))
+    | ABtor2.NEq lhs rhs => SMTLib.bool_to_bv (SMTLib.Term_Not (SMTLib.Term_Eq (transfer_expr lhs) (transfer_expr rhs)))
+    | ABtor2.Iff lhs rhs => SMTLib.bool_to_bv (SMTLib.Term_Eq (transfer_expr lhs) (transfer_expr rhs))
+    | ABtor2.Implies lhs rhs => SMTLib.bool_to_bv (SMTLib.Term_Or (SMTLib.is_zero (transfer_expr lhs)) (SMTLib.is_one (transfer_expr rhs)))
+    | ABtor2.UnsignedLt lhs rhs => SMTLib.bool_to_bv (SMTLib.Term_BVUlt (transfer_expr lhs) (transfer_expr rhs))
+    | ABtor2.UnsignedGt lhs rhs => SMTLib.bool_to_bv (SMTLib.Term_BVUlt (transfer_expr rhs) (transfer_expr lhs))
+    | ABtor2.UnsignedLtE lhs rhs => SMTLib.bool_to_bv (SMTLib.Term_Not (SMTLib.Term_BVUlt (transfer_expr rhs) (transfer_expr lhs)))
+    | ABtor2.UnsignedGtE lhs rhs => SMTLib.bool_to_bv (SMTLib.Term_Not (SMTLib.Term_BVUlt (transfer_expr lhs) (transfer_expr rhs)))
+    | ABtor2.Add lhs rhs => SMTLib.Term_BVBinOp SMTLib.BVAdd (transfer_expr lhs) (transfer_expr rhs)
+    | ABtor2.Sub lhs rhs => SMTLib.Term_BVBinOp SMTLib.BVAdd
+        (transfer_expr lhs) (SMTLib.Term_BVUnaryOp SMTLib.BVNeg (transfer_expr rhs))
+    | ABtor2.Mul lhs rhs => SMTLib.Term_BVBinOp SMTLib.BVMul (transfer_expr lhs) (transfer_expr rhs)
+    | ABtor2.UnsignedDiv lhs rhs => SMTLib.Term_BVBinOp SMTLib.BVUDiv (transfer_expr lhs) (transfer_expr rhs)
+    | ABtor2.UnsignedRem lhs rhs => SMTLib.Term_BVBinOp SMTLib.BVURem (transfer_expr lhs) (transfer_expr rhs)
+    | ABtor2.And lhs rhs => SMTLib.Term_BVBinOp SMTLib.BVAnd (transfer_expr lhs) (transfer_expr rhs)
+    | ABtor2.Or lhs rhs => SMTLib.Term_BVBinOp SMTLib.BVOr (transfer_expr lhs) (transfer_expr rhs)
+    | ABtor2.XOr lhs rhs => SMTLib.Term_BVBinOp SMTLib.BVXor (transfer_expr lhs) (transfer_expr rhs)
+    | ABtor2.NAnd lhs rhs => SMTLib.Term_BVUnaryOp SMTLib.BVNot
+        (SMTLib.Term_BVBinOp SMTLib.BVAnd (transfer_expr lhs) (transfer_expr rhs))
+    | ABtor2.NOr lhs rhs => SMTLib.Term_BVUnaryOp SMTLib.BVNot
+        (SMTLib.Term_BVBinOp SMTLib.BVOr (transfer_expr lhs) (transfer_expr rhs))
+    | ABtor2.XNor lhs rhs => SMTLib.Term_BVUnaryOp SMTLib.BVNot
+        (SMTLib.Term_BVBinOp SMTLib.BVXor (transfer_expr lhs) (transfer_expr rhs))
+    | ABtor2.Sll lhs rhs => SMTLib.Term_BVBinOp SMTLib.BVShl (transfer_expr lhs) (transfer_expr rhs)
+    | ABtor2.Srl lhs rhs => SMTLib.Term_BVBinOp SMTLib.BVShr (transfer_expr lhs) (transfer_expr rhs)
+    | ABtor2.Concat lhs rhs => SMTLib.Term_BVConcat (transfer_expr lhs) (transfer_expr rhs)
+    | ABtor2.ITE cond ifT ifF => SMTLib.Term_ITE
+        (SMTLib.is_one (transfer_expr cond)) (transfer_expr ifT) (transfer_expr ifF)
+    | ABtor2.Slice hi lo wf e =>
+      SMTLib.Term_BVExtract hi lo (proj1 wf) (transfer_expr e)
+    | ABtor2.Neg e => SMTLib.Term_BVUnaryOp SMTLib.BVNeg (transfer_expr e)
+    | ABtor2.Not e => SMTLib.Term_BVUnaryOp SMTLib.BVNot (transfer_expr e)
+    | @ABtor2.Inc _ n e => SMTLib.Term_BVBinOp SMTLib.BVAdd
+        (transfer_expr e) (SMTLib.Term_BVLit _ (BV.of_N 1))
+    | @ABtor2.Dec _ n e => SMTLib.Term_BVBinOp SMTLib.BVAdd
+        (transfer_expr e) (SMTLib.Term_BVLit _ (BV.bv_neg (BV.of_N 1)))
+    | @ABtor2.RedAnd _ n e => SMTLib.bool_to_bv
+        (SMTLib.Term_Eq (transfer_expr e) (SMTLib.Term_BVLit _ (BV.ones n)))
+    | @ABtor2.RedOr _ n e => SMTLib.bool_to_bv
+        (SMTLib.Term_Not (SMTLib.Term_Eq (transfer_expr e) (SMTLib.Term_BVLit _ (BV.zeros n))))
+    | @ABtor2.UnsignedExtend _ m w e =>
+        SMTLib.Term_BVConcat (SMTLib.Term_BVLit _ (BV.zeros (Npos w))) (transfer_expr e)
+    end.
+  
+  Definition transfer_combinational {env} (var : ABtor2.operatorVar) : SMTLib.term SMTLib.Sort_Bool :=
+    SMTLib.Term_Eq
+      (SMTLib.Term_Const (transfer_ref (ABtor2.operatorRef var)))
+      (transfer_expr (ABtor2.operatorExpr var)).
+  
+  Definition transfer_prop {env} (prop : ABtor2.expr (Btor2.Sort.BitVec 1)) : SMTLib.term SMTLib.Sort_Bool :=
+    SMTLib.is_zero (transfer_expr prop).
+
+  Definition transfer_props_hold {env} (props : list (ABtor2.expr (Btor2.Sort.BitVec 1))) : SMTLib.query :=
+    map transfer_prop props.
+
+  Definition transfer_props_violated {env} (props : list (ABtor2.expr (Btor2.Sort.BitVec 1))) : SMTLib.query :=
+    [ SMTLib.Term_Not (SMTLib.and_all (map transfer_prop props)) ].
+
+  Definition transfer_state_init {env} (var : ABtor2.stateVar) : SMTLib.term SMTLib.Sort_Bool :=
+    SMTLib.Term_Eq
+      (SMTLib.Term_Const (transfer_ref (ABtor2.stateRef var)))
+      (transfer_expr (ABtor2.stateInit var)).
+End expressions.
+
+Section state_relation.
+  Variable transfer_name_current : string -> string.
+  Variable transfer_name_next : string -> string.
+
+  Definition transfer_state_next {env} (var : ABtor2.stateVar) : SMTLib.term SMTLib.Sort_Bool :=
+    SMTLib.Term_Eq
+      (SMTLib.Term_Const (transfer_ref transfer_name_next (ABtor2.stateRef var)))
+      (transfer_expr transfer_name_current (ABtor2.stateNext var)).
+End state_relation.
 
 Module Tag.
   Inductive tag := Current | Next.
@@ -122,173 +205,175 @@ Module Tag.
     | Current => current
     | Next => next
     end.
+
+  Opaque tag_name untag_name split_tag_name.
 End Tag.
 
-Section transfer.
-  Variable tag : Tag.t.
+Module NameMap.
+  Module Tag.
+    Variant tag := Original | Certificate.
 
-  Definition transfer_ref {env s} (r : Btor2.Ref.t s) : SMTLib.const_sym :=
-    SMTLib.MkConstSym (Tag.tag_name tag (Btor2.Ref.refName r)) (transfer_sort s).
+    Definition t := tag.
 
-  Fixpoint transfer_expr {env s} (e : ABtor2.expr s) : SMTLib.term (transfer_sort s) :=
-    match e in ABtor2.expr t return SMTLib.term (transfer_sort t) with
-    | ABtor2.ExprRef r => SMTLib.Term_Const (transfer_ref r)
-    | ABtor2.Constant bv => SMTLib.Term_BVLit _ bv
-    | ABtor2.Eq lhs rhs => SMTLib.bool_to_bv (SMTLib.Term_Eq (transfer_expr lhs) (transfer_expr rhs))
-    | ABtor2.NEq lhs rhs => SMTLib.bool_to_bv (SMTLib.Term_Not (SMTLib.Term_Eq (transfer_expr lhs) (transfer_expr rhs)))
-    | ABtor2.Iff lhs rhs => SMTLib.bool_to_bv (SMTLib.Term_Eq (transfer_expr lhs) (transfer_expr rhs))
-    | ABtor2.Implies lhs rhs => SMTLib.bool_to_bv (SMTLib.Term_Or (SMTLib.is_zero (transfer_expr lhs)) (SMTLib.is_one (transfer_expr rhs)))
-    | ABtor2.UnsignedLt lhs rhs => SMTLib.bool_to_bv (SMTLib.Term_BVUlt (transfer_expr lhs) (transfer_expr rhs))
-    | ABtor2.UnsignedGt lhs rhs => SMTLib.bool_to_bv (SMTLib.Term_BVUlt (transfer_expr rhs) (transfer_expr lhs))
-    | ABtor2.UnsignedLtE lhs rhs => SMTLib.bool_to_bv (SMTLib.Term_Not (SMTLib.Term_BVUlt (transfer_expr rhs) (transfer_expr lhs)))
-    | ABtor2.UnsignedGtE lhs rhs => SMTLib.bool_to_bv (SMTLib.Term_Not (SMTLib.Term_BVUlt (transfer_expr lhs) (transfer_expr rhs)))
-    | ABtor2.Add lhs rhs => SMTLib.Term_BVBinOp SMTLib.BVAdd (transfer_expr lhs) (transfer_expr rhs)
-    | ABtor2.Sub lhs rhs => SMTLib.Term_BVBinOp SMTLib.BVAdd
-        (transfer_expr lhs) (SMTLib.Term_BVUnaryOp SMTLib.BVNeg (transfer_expr rhs))
-    | ABtor2.Mul lhs rhs => SMTLib.Term_BVBinOp SMTLib.BVMul (transfer_expr lhs) (transfer_expr rhs)
-    | ABtor2.UnsignedDiv lhs rhs => SMTLib.Term_BVBinOp SMTLib.BVUDiv (transfer_expr lhs) (transfer_expr rhs)
-    | ABtor2.UnsignedRem lhs rhs => SMTLib.Term_BVBinOp SMTLib.BVURem (transfer_expr lhs) (transfer_expr rhs)
-    | ABtor2.And lhs rhs => SMTLib.Term_BVBinOp SMTLib.BVAnd (transfer_expr lhs) (transfer_expr rhs)
-    | ABtor2.Or lhs rhs => SMTLib.Term_BVBinOp SMTLib.BVOr (transfer_expr lhs) (transfer_expr rhs)
-    | ABtor2.XOr lhs rhs => SMTLib.Term_BVBinOp SMTLib.BVXor (transfer_expr lhs) (transfer_expr rhs)
-    | ABtor2.NAnd lhs rhs => SMTLib.Term_BVUnaryOp SMTLib.BVNot
-        (SMTLib.Term_BVBinOp SMTLib.BVAnd (transfer_expr lhs) (transfer_expr rhs))
-    | ABtor2.NOr lhs rhs => SMTLib.Term_BVUnaryOp SMTLib.BVNot
-        (SMTLib.Term_BVBinOp SMTLib.BVOr (transfer_expr lhs) (transfer_expr rhs))
-    | ABtor2.XNor lhs rhs => SMTLib.Term_BVUnaryOp SMTLib.BVNot
-        (SMTLib.Term_BVBinOp SMTLib.BVXor (transfer_expr lhs) (transfer_expr rhs))
-    | ABtor2.Sll lhs rhs => SMTLib.Term_BVBinOp SMTLib.BVShl (transfer_expr lhs) (transfer_expr rhs)
-    | ABtor2.Srl lhs rhs => SMTLib.Term_BVBinOp SMTLib.BVShr (transfer_expr lhs) (transfer_expr rhs)
-    | ABtor2.Concat lhs rhs => SMTLib.Term_BVConcat (transfer_expr lhs) (transfer_expr rhs)
-    | ABtor2.ITE cond ifT ifF => SMTLib.Term_ITE
-        (SMTLib.is_one (transfer_expr cond)) (transfer_expr ifT) (transfer_expr ifF)
-    | ABtor2.Slice hi lo wf e =>
-      SMTLib.Term_BVExtract hi lo (proj1 wf) (transfer_expr e)
-    | ABtor2.Neg e => SMTLib.Term_BVUnaryOp SMTLib.BVNeg (transfer_expr e)
-    | ABtor2.Not e => SMTLib.Term_BVUnaryOp SMTLib.BVNot (transfer_expr e)
-    | @ABtor2.Inc _ n e => SMTLib.Term_BVBinOp SMTLib.BVAdd
-        (transfer_expr e) (SMTLib.Term_BVLit _ (BV.of_N 1))
-    | @ABtor2.Dec _ n e => SMTLib.Term_BVBinOp SMTLib.BVAdd
-        (transfer_expr e) (SMTLib.Term_BVLit _ (BV.bv_neg (BV.of_N 1)))
-    | @ABtor2.RedAnd _ n e => SMTLib.bool_to_bv
-        (SMTLib.Term_Eq (transfer_expr e) (SMTLib.Term_BVLit _ (BV.ones n)))
-    | @ABtor2.RedOr _ n e => SMTLib.bool_to_bv
-        (SMTLib.Term_Not (SMTLib.Term_Eq (transfer_expr e) (SMTLib.Term_BVLit _ (BV.zeros n))))
-    | @ABtor2.UnsignedExtend _ m w e =>
-        SMTLib.Term_BVConcat (SMTLib.Term_BVLit _ (BV.zeros (Npos w))) (transfer_expr e)
-    end.
-  
-  Definition transfer_combinational {env} (var : ABtor2.operatorVar) : SMTLib.term SMTLib.Sort_Bool :=
-    SMTLib.Term_Eq
-      (SMTLib.Term_Const (SMTLib.MkConstSym (Tag.tag_name tag (ABtor2.operatorName var)) (transfer_sort (ABtor2.operatorSort var))))
-      (transfer_expr (ABtor2.operatorExpr var)).
-  
-  Definition transfer_prop {env} (prop : ABtor2.expr (Btor2.Sort.BitVec 1)) : SMTLib.term SMTLib.Sort_Bool :=
-    SMTLib.is_zero (transfer_expr prop).
+    Definition tag_name (side : t) (name : string) : string :=
+      ((match side with Original => "orig__" | Certificate => "cert__" end) ++ name)%string.
 
-  Definition transfer_props_hold {env} (props : list (ABtor2.expr (Btor2.Sort.BitVec 1))) : SMTLib.query :=
-    map transfer_prop props.
+    Definition split_name (name : string) : option (t * string) :=
+      match name with
+      | String "o" (String "r" (String "i" (String "g" (String "_" (String "_" raw))))) =>
+          Some (Original, raw)
+      | String "c" (String "e" (String "r" (String "t" (String "_" (String "_" raw))))) =>
+          Some (Certificate, raw)
+      | _ => None
+      end.
 
-  Definition transfer_props_violated {env} (props : list (ABtor2.expr (Btor2.Sort.BitVec 1))) : SMTLib.query :=
-    [ SMTLib.Term_Not (SMTLib.and_all (map transfer_prop props)) ].
-End transfer.
+    Lemma split_tag_name side name : split_name (tag_name side name) = Some (side, name).
+    Proof. destruct side; reflexivity. Qed.
 
-Section induction.
-  Definition transfer_state_init {env} (var : ABtor2.stateVar) : SMTLib.term SMTLib.Sort_Bool :=
-    SMTLib.Term_Eq
-      (SMTLib.Term_Const (transfer_ref Tag.Current (ABtor2.stateRef var)))
-      (transfer_expr Tag.Current (ABtor2.stateInit var)).
+    Definition select {A} (orig cert : A) (t : tag) :=
+      match t with
+      | Original => orig
+      | Certificate => cert
+      end.
 
-  Definition transfer_state_next {env} (var : ABtor2.stateVar) : SMTLib.term SMTLib.Sort_Bool :=
-    SMTLib.Term_Eq
-      (SMTLib.Term_Const (transfer_ref Tag.Next (ABtor2.stateRef var)))
-      (transfer_expr Tag.Current (ABtor2.stateNext var)).
+    Opaque tag_name split_tag_name.
+  End Tag.
 
-  (* Look for a bad permitted initial state *)
-  Definition query_init_state_bad (b : ABtor2.btor) : SMTLib.query :=
-    map transfer_state_init (ABtor2.btorStates b) ++
-    map (transfer_combinational Tag.Current) (ABtor2.btorOperators b) ++
-    transfer_props_violated Tag.Current (ABtor2.btorProperties b) .
+  Record namemap {env1 env2} := {
+    pairs : list (Btor2.name * Btor2.name);
+    env_wf : forall n1 n2, In (n1, n2) pairs -> {s | env1 n1 = Some s /\ env2 n2 = Some s};
+    unique_orig : forall n1 n1' n2, In (n1, n2) pairs -> In (n1', n2) pairs -> n1' = n1;
+    unique_cert : forall n1 n2 n2', In (n1, n2) pairs -> In (n1, n2') pairs -> n2' = n2;
+  }.
 
-  (* Look for a transition from a good state to a bad state *)
-  Definition query_inductive_violation (b : ABtor2.btor) : SMTLib.query :=
-    map (transfer_combinational Tag.Current) (ABtor2.btorOperators b) ++
-    map (transfer_combinational Tag.Next) (ABtor2.btorOperators b) ++
-    map transfer_state_next (ABtor2.btorStates b) ++
-    transfer_props_hold Tag.Current (ABtor2.btorProperties b) ++
-    transfer_props_violated Tag.Next (ABtor2.btorProperties b).
-End induction.
+  Arguments namemap : clear implicits.
 
-Section prepare_certificate.
-  Variable (original : Btor2.Abstract.btor).
-  Variable (certificate : Btor2.Raw.btor).
+  Definition t := namemap.
 
-  Let original_states : list string :=
-    map Btor2.Abstract.stateName (Btor2.Abstract.btorStates original).
-
-  Let certificate_states : list string :=
-    map_opt
-      (fun n =>
-        match n with
-        | Btor2.Raw.StateDecl n s => Some n
-        | _ => None
-        end)
-      certificate.
-
-  (* Name in original * Name in miter *)
-  Let matched : list (string * string) :=
-    List.combine original_states certificate_states.
-
-  Let cert_rename (n : Btor2.name) : Btor2.name :=
-    match find (fun '(_, n') => String.eqb n n') matched with
-    | Some (orig_name, _) => orig_name
-    (* TODO: Ensure that this doesn't cause unintended conflicts*)
-    | None => ("cert__" ++ n)%string
+  Definition tag {env1 env2} (m : namemap env1 env2) (s : Tag.t) (n : Btor2.name) : Btor2.name :=
+    match s with
+    | Tag.Original => Tag.tag_name Tag.Original n
+    | Tag.Certificate =>
+      match List.find (fun '(n1, n2) => String.eqb n n2) (pairs m) with
+      | Some (n1, n2) => Tag.tag_name Tag.Original n1
+      | None => Tag.tag_name Tag.Certificate n
+      end
     end.
 
-  Definition prepare_certificate : result Btor2.Abstract.btor :=
-    Btor2.Raw.to_abstract (Btor2.Raw.rename cert_rename certificate). 
-End prepare_certificate.
+  Lemma split_tag_orig {env1 env2} (m : namemap env1 env2) n :
+    Tag.split_name (tag m Tag.Original n) = Some (Tag.Original, n).
+  Proof. apply Tag.split_tag_name. Qed.
 
-Section miter.
-  Variable (original : Btor2.Abstract.btor).
+  Lemma split_tag_cert {env1 env2} (m : namemap env1 env2) cert :
+    let decoded := Tag.split_name (tag m Tag.Certificate cert) in
+    decoded = Some (Tag.Certificate, cert) \/
+    exists orig, In (orig, cert) (pairs m) /\ decoded = Some (Tag.Original, orig).
+  Proof.
+    cbn zeta. unfold tag.
+    destruct (find (fun '(_, dst) => (cert =? dst)%string) (pairs m)) as [[orig dst]|] eqn:Hfind;
+      rewrite Tag.split_tag_name.
+    - apply find_some in Hfind as [Hin Hdst]. apply String.eqb_eq in Hdst. subst dst.
+      right. exists orig. auto.
+    - now left.
+  Qed.
 
-  (* Matched names with original where needed *)
-  Variable (certificate : Btor2.Abstract.btor).
+  Lemma name_in_congruent {env1 env2} n1 n2 (m : namemap env1 env2) :
+    In (n1, n2) (pairs m) -> tag m Tag.Original n1 = tag m Tag.Certificate n2.
+  Proof.
+    intros Hin. unfold tag.
+    destruct (find (fun '(_, dst) => (n2 =? dst)%string) (pairs m)) as [[src dst]|] eqn:Hcert.
+    2: { apply find_none with (x := (n1, n2)) in Hcert;
+         [now rewrite String.eqb_refl in Hcert | exact Hin]. }
+    apply find_some in Hcert as [Hpair Hdst]. apply String.eqb_eq in Hdst. subst dst.
+    f_equal. eapply (unique_orig m). all: eassumption.
+  Qed.
 
-  Let orig_combinational tag := map (transfer_combinational tag) (ABtor2.btorOperators original).
-  Let orig_reset := map transfer_state_init (ABtor2.btorStates original).
-  Let orig_transition := map transfer_state_next (ABtor2.btorStates original).
-  Let orig_property_holds tag := transfer_props_hold tag (ABtor2.btorProperties original).
-  Let orig_property_violated tag := transfer_props_violated tag (ABtor2.btorProperties original).
+  Lemma name_not_in_congruent {env1 env2} n1 n2 (m : namemap env1 env2) :
+    ~ In (n1, n2) (pairs m) -> tag m Tag.Original n1 <> tag m Tag.Certificate n2.
+  Proof.
+    intros Habsent Heq. apply Habsent. unfold tag in Heq.
+    destruct (find (fun '(_, dst) => (n2 =? dst)%string) (pairs m))
+      as [[src dst]|] eqn:Hcert; try discriminate.
+    apply find_some in Hcert as [Hin Hdst]. apply String.eqb_eq in Hdst.
+    inv Heq. exact Hin.
+  Qed.
 
-  Let cert_combinational tag := map (transfer_combinational tag) (ABtor2.btorOperators certificate).
-  Let cert_reset := map transfer_state_init (ABtor2.btorStates certificate).
-  Let cert_transition := map transfer_state_next (ABtor2.btorStates certificate).
-  Let cert_property_holds tag := transfer_props_hold tag (ABtor2.btorProperties certificate).
-  Let cert_property_violated tag := transfer_props_violated tag (ABtor2.btorProperties certificate).
+  Import CommonNotations.
 
-  Definition query_refines_property :=
-    orig_combinational Tag.Current ++
-    cert_combinational Tag.Current ++
-    cert_property_holds Tag.Current ++
-    orig_property_violated Tag.Current.
+  Definition refs_of_names {env1 env2} (m : namemap env1 env2) n1 n2 (common : In (n1, n2) (pairs m))
+    : {s & (@Btor2.Ref.t env1 s * @Btor2.Ref.t env2 s)} :=
+    let '({! s | conj Henv1 Henv2 }) := env_wf m n1 n2 common in
+    (s; (Btor2.Ref.Mk _ _ n1 Henv1, Btor2.Ref.Mk _ _ n2 Henv2)).
 
-  Definition query_refines_reset :=
-    orig_combinational Tag.Current ++
-    orig_reset ++
-    [ SMTLib.Term_Not (SMTLib.and_all (cert_combinational Tag.Current ++ cert_reset)) ].
+  #[global]
+  Opaque tag.
+End NameMap.
 
-  Definition query_refines_transition :=
-    orig_combinational Tag.Current ++
-    orig_combinational Tag.Next ++
-    orig_transition ++
-    [ SMTLib.Term_Not (SMTLib.and_all (
-        cert_combinational Tag.Current
-        ++ cert_combinational Tag.Next
-        ++ cert_transition
-    ))].
-End miter.
+(* Look for a bad permitted initial state *)
+Definition query_init_state_bad (b : ABtor2.btor) : SMTLib.query :=
+  let n := id in
+  map (transfer_state_init n) (ABtor2.btorStates b) ++
+  map (transfer_combinational n) (ABtor2.btorOperators b) ++
+  transfer_props_violated n (ABtor2.btorProperties b) .
+
+(* Look for a transition from a good state to a bad state *)
+Definition query_inductive_violation (b : ABtor2.btor) : SMTLib.query :=
+  let n_current := Tag.tag_name Tag.Current in
+  let n_next    := Tag.tag_name Tag.Next in
+  map (transfer_combinational n_current) (ABtor2.btorOperators b) ++
+  map (transfer_combinational n_next) (ABtor2.btorOperators b) ++
+  map (transfer_state_next n_current n_next) (ABtor2.btorStates b) ++
+  transfer_props_hold n_current (ABtor2.btorProperties b) ++
+  transfer_props_violated n_next (ABtor2.btorProperties b).
+
+Definition query_refines_property (orig cert : ABtor2.btor) (m : NameMap.t (ABtor2.btorEnv orig) (ABtor2.btorEnv cert)) :=
+  let n_orig := NameMap.tag m NameMap.Tag.Original    in
+  let n_cert := NameMap.tag m NameMap.Tag.Certificate in
+  map (transfer_combinational n_orig) (ABtor2.btorOperators orig) ++ 
+  map (transfer_combinational n_cert) (ABtor2.btorOperators cert) ++ 
+  transfer_props_hold n_cert (ABtor2.btorProperties cert) ++
+  transfer_props_violated n_orig (ABtor2.btorProperties orig).
+
+Definition query_refines_reset (orig cert : ABtor2.btor) (m : NameMap.t (ABtor2.btorEnv orig) (ABtor2.btorEnv cert)) :=
+  let n_orig := NameMap.tag m NameMap.Tag.Original    in
+  let n_cert := NameMap.tag m NameMap.Tag.Certificate in
+  map (transfer_combinational n_orig) (ABtor2.btorOperators orig) ++
+  map (transfer_state_init n_orig) (ABtor2.btorStates orig) ++
+  map (transfer_combinational n_cert) (ABtor2.btorOperators cert) ++
+  [ SMTLib.Term_Not (SMTLib.and_all (map (transfer_state_init n_cert) (ABtor2.btorStates cert))) ].
+
+Definition query_refines_transition (orig cert : ABtor2.btor) (m : NameMap.t (ABtor2.btorEnv orig) (ABtor2.btorEnv cert)) :=
+  let n_orig_current n := Tag.tag_name Tag.Current (NameMap.tag m NameMap.Tag.Original    n) in
+  let n_orig_next n    := Tag.tag_name Tag.Next    (NameMap.tag m NameMap.Tag.Original    n) in
+  let n_cert_current n := Tag.tag_name Tag.Current (NameMap.tag m NameMap.Tag.Certificate n) in
+  let n_cert_next n    := Tag.tag_name Tag.Next    (NameMap.tag m NameMap.Tag.Certificate n) in
+  map (transfer_combinational n_orig_current            ) (ABtor2.btorOperators orig) ++
+  map (transfer_combinational n_orig_next               ) (ABtor2.btorOperators orig) ++
+  map (transfer_state_next    n_orig_current n_orig_next) (ABtor2.btorStates    orig) ++
+  map (transfer_combinational n_cert_current            ) (ABtor2.btorOperators cert) ++
+  map (transfer_combinational n_cert_next               ) (ABtor2.btorOperators cert) ++
+  [ SMTLib.Term_Not (SMTLib.and_all (map (
+       transfer_state_next    n_cert_current n_cert_next) (ABtor2.btorStates    cert)
+  ))].
+
+#[program]
+Definition construct_name_map (orig cert : ABtor2.btor) : NameMap.t (ABtor2.btorEnv orig) (ABtor2.btorEnv cert) :=
+  {| NameMap.pairs :=
+    List.combine (ABtor2.btorInputs orig) (ABtor2.btorInputs cert) ++
+    List.combine (map ABtor2.stateName (ABtor2.btorStates orig))
+                 (map ABtor2.stateName (ABtor2.btorStates cert))
+  |}.
+(* TODO: These should follow from NoDup properties in abstract btor *)
+Next Obligation. Admitted.
+Next Obligation. Admitted.
+Next Obligation. Admitted.
+
+Extract Inlined Constant construct_name_map_obligation_1 =>
+  "(fun _ _ _ _ -> failwith ""construct_name_map: env_wf"")".
+Extract Inlined Constant construct_name_map_obligation_2 =>
+  "(failwith ""construct_name_map: unique_orig"")".
+Extract Inlined Constant construct_name_map_obligation_3 =>
+  "(failwith ""construct_name_map: unique_cert"")".
 
 Record certificate_check_queries := {
   certificate_basecase : SMTLib.query;
@@ -300,13 +385,14 @@ Record certificate_check_queries := {
 
 Definition get_certificate_check_queries (original certificate : Btor2.Raw.btor) : result certificate_check_queries :=
   let* original' := Btor2.Raw.to_abstract original in
-  let* certificate' := prepare_certificate original' certificate in
+  let* certificate' := Btor2.Raw.to_abstract certificate in
+  let name_map := construct_name_map original' certificate' in
   ret {|
     certificate_basecase := query_init_state_bad certificate';
-    certificate_induction := query_init_state_bad certificate';
-    refinement_properties := query_refines_property original' certificate';
-    refinement_reset := query_refines_reset original' certificate';
-    refinement_transition := query_refines_transition original' certificate';
+    certificate_induction := query_inductive_violation certificate';
+    refinement_properties := query_refines_property original' certificate' name_map;
+    refinement_reset := query_refines_reset original' certificate' name_map;
+    refinement_transition := query_refines_transition original' certificate' name_map;
   |}.
 
 Lemma not_and_or_iff P Q : ~ (P /\ Q) <-> (~ P \/ ~ Q).
@@ -329,11 +415,11 @@ Section query_specs.
   Definition value_smt_to_btor {s} : SMTLib.interp_sort (transfer_sort s) -> Sort.interp s :=
     match s with Sort.BitVec n => fun v => v end.
 
-  Definition state_of_valuation {env} (t : Tag.t) (ρ : SMTLib.valuation) : State.t := fun s r =>
-    value_smt_to_btor (ρ (SMTLib.MkConstSym (Tag.tag_name t (Btor2.Ref.refName r)) (transfer_sort s))).
+  Definition state_of_valuation {env} (transfer_name : string -> string) (ρ : SMTLib.valuation) : State.t := fun s r =>
+    value_smt_to_btor (ρ (transfer_ref transfer_name r)).
 
-  Theorem transfer_expr_correct env tg ρ s (e : expr s) :
-    value_smt_to_btor (SMTLib.interp_term ρ (transfer_expr tg e)) = eval (state_of_valuation tg ρ) e.
+  Theorem transfer_expr_correct env tn ρ s (e : expr s) :
+    value_smt_to_btor (SMTLib.interp_term ρ (transfer_expr tn e)) = eval (state_of_valuation tn ρ) e.
   Proof.
     induction e. all: simpl in *.
     all: repeat
@@ -345,12 +431,12 @@ Section query_specs.
     - rewrite BV.red_and_as_eq. reflexivity.
     - rewrite BV.red_or_as_neq. reflexivity.
     - (* iff *)
-      destruct (eval (state_of_valuation tg ρ) e1) using BV.bv1_cases;
-      destruct (eval (state_of_valuation tg ρ) e2) using BV.bv1_cases.
+      destruct (eval (state_of_valuation tn ρ) e1) using BV.bv1_cases;
+      destruct (eval (state_of_valuation tn ρ) e2) using BV.bv1_cases.
       all: reflexivity.
     - (* impl *)
-      destruct (eval (state_of_valuation tg ρ) e1) using BV.bv1_cases;
-      destruct (eval (state_of_valuation tg ρ) e2) using BV.bv1_cases.
+      destruct (eval (state_of_valuation tn ρ) e1) using BV.bv1_cases;
+      destruct (eval (state_of_valuation tn ρ) e2) using BV.bv1_cases.
       all: reflexivity.
     - (* equality *)
       destruct s. apply (f_equal bool_to_bv). simpl.
@@ -363,7 +449,7 @@ Section query_specs.
       simpl in IHe2. rewrite IHe2.
       reflexivity.
     - (* ite *)
-      destruct (eval (state_of_valuation tg ρ) e1) using BV.bv1_cases.
+      destruct (eval (state_of_valuation tn ρ) e1) using BV.bv1_cases.
       all: reflexivity.
   Qed.
 
@@ -376,10 +462,10 @@ Section query_specs.
       | apply SMTLib.smt_reflect_concat
       ].
 
-  Lemma transfer_combinational_spec env tg var :
+  Lemma transfer_combinational_spec env tn var :
     SMTLib.term_reflect
-      (transfer_combinational tg var)
-      (fun ρ => state_of_valuation tg ρ _ (operatorRef var) = eval (state_of_valuation tg ρ) (operatorExpr var)).
+      (transfer_combinational tn var)
+      (fun ρ => state_of_valuation tn ρ _ (operatorRef var) = eval (state_of_valuation tn ρ) (operatorExpr var)).
   Proof.
     unfold transfer_state_init.
     eapply SMTLib.term_reflect_proper; [reflexivity|idtac|solve [apply SMTLib.term_reflect_eq]].
@@ -390,32 +476,32 @@ Section query_specs.
     reflexivity.
   Qed.
 
-  Lemma transfer_prop_spec env tg prop:
+  Lemma transfer_prop_spec env tn prop:
     SMTLib.term_reflect
-      (transfer_prop tg prop)
-      (fun ρ => eval (state_of_valuation tg ρ) prop = BV.zeros 1).
+      (transfer_prop tn prop)
+      (fun ρ => eval (state_of_valuation tn ρ) prop = BV.zeros 1).
   Proof.
     unfold transfer_prop.
-    setoid_rewrite <- transfer_expr_correct with (tg := tg).
+    setoid_rewrite <- transfer_expr_correct with (tn := tn).
     eapply SMTLib.term_reflect_is_zero.
   Qed.
 
-  Lemma transfer_props_hold_spec env tg props :
+  Lemma transfer_props_hold_spec env tn props :
     SMTLib.smt_reflect
-      (transfer_props_hold tg props)
-      (fun ρ => Forall (fun (e : expr (Sort.BitVec 1)) => eval (state_of_valuation tg ρ) e = BV.zeros 1) props).
+      (transfer_props_hold tn props)
+      (fun ρ => Forall (fun (e : expr (Sort.BitVec 1)) => eval (state_of_valuation tn ρ) e = BV.zeros 1) props).
   Proof. simpl_reflect. apply transfer_prop_spec. Qed.
 
-  Lemma transfer_props_violated_spec env tg props :
+  Lemma transfer_props_violated_spec env tn props :
     SMTLib.smt_reflect
-      (transfer_props_violated tg props)
-      (fun ρ => ~ Forall (fun (e : expr (Sort.BitVec 1)) => eval (state_of_valuation tg ρ) e = BV.zeros 1) props).
+      (transfer_props_violated tn props)
+      (fun ρ => ~ Forall (fun (e : expr (Sort.BitVec 1)) => eval (state_of_valuation tn ρ) e = BV.zeros 1) props).
   Proof. simpl_reflect. apply transfer_prop_spec. Qed.
 
-  Lemma transfer_state_init_spec env var :
+  Lemma transfer_state_init_spec env tn var :
     SMTLib.term_reflect
-      (transfer_state_init var)
-      (fun ρ => let st := state_of_valuation Tag.Current ρ in
+      (transfer_state_init tn var)
+      (fun ρ => let st := state_of_valuation tn ρ in
         st _ (stateRef var) = eval st (stateInit var)).
   Proof.
     unfold transfer_state_init.
@@ -426,11 +512,11 @@ Section query_specs.
     reflexivity.
   Qed.
 
-  Lemma transfer_state_next_spec env var :
+  Lemma transfer_state_next_spec env tn_current tn_next var :
     SMTLib.term_reflect
-      (transfer_state_next var)
-      (fun ρ => let st t := state_of_valuation t ρ in
-        st Tag.Next _ (stateRef var) = eval (st Tag.Current) (stateNext var)).
+      (transfer_state_next tn_current tn_next var)
+      (fun ρ => let st tn := state_of_valuation tn ρ in
+        st tn_next _ (stateRef var) = eval (st tn_current) (stateNext var)).
   Proof.
     unfold transfer_state_next.
     eapply SMTLib.term_reflect_proper; [reflexivity|idtac|solve [apply SMTLib.term_reflect_eq]].
@@ -445,7 +531,7 @@ Section query_specs.
       SMTLib.smt_reflect
         (query_init_state_bad b)
         (fun ρ =>
-          let st := state_of_valuation Tag.Current ρ in
+          let st := state_of_valuation id ρ in
           is_initial b st /\ is_valid b st /\ ~ is_safe b st
         ).
     Proof.
@@ -455,25 +541,17 @@ Section query_specs.
       - apply transfer_prop_spec.
     Qed.
 
-    Let as_valuation {env} (t : Tag.t) (st : State.t) : SMTLib.valuation := fun c =>
-      match Tag.untag_name t (SMTLib.symName c) with
-      | None => 
-        match SMTLib.symSort c as s return SMTLib.interp_sort s with
-        | SMTLib.Sort_BitVec w_smt => BV.zeros w_smt
-        | SMTLib.Sort_Bool => false
+    Let as_valuation {env} (st : State.t) : SMTLib.valuation := fun c =>
+      match SMTLib.symSort c as s return SMTLib.interp_sort s with
+      | SMTLib.Sort_BitVec w_smt =>
+        match dec (env (SMTLib.symName c) = Some (Sort.BitVec w_smt)) with
+        | left E => st _ (Ref.Mk env (Sort.BitVec w_smt) (SMTLib.symName c) E)
+        | right _ => BV.zeros w_smt
         end
-      | Some name => 
-        match SMTLib.symSort c as s return SMTLib.interp_sort s with
-        | SMTLib.Sort_BitVec w_smt =>
-          match dec (env name = Some (Sort.BitVec w_smt)) with
-          | left E => st _ (Ref.Mk env (Sort.BitVec w_smt) name E)
-          | right _ => BV.zeros w_smt
-          end
-        | SMTLib.Sort_Bool => false
-        end
+      | SMTLib.Sort_Bool => false
       end.
   
-    Let as_valuation_correct : forall {env} t st, state_of_valuation t (as_valuation t st) = st.
+    Let as_valuation_correct : forall {env} st, state_of_valuation id (as_valuation st) = st.
     Proof.
       unfold state_of_valuation, as_valuation.
       intros.
@@ -481,7 +559,6 @@ Section query_specs.
       apply functional_extensionality_dep. intros [name Hsort].
       simpl.
       destruct s as [w]; expect 1.
-      rewrite Tag.untag_tag_name.
       simpl.
       rewrite dec_yes with (prf := Hsort).
       reflexivity.
@@ -494,7 +571,7 @@ Section query_specs.
     Proof.
       simpl.
       intros Hunsat st Hinitial Hvalid.
-      specialize (Hunsat (as_valuation Tag.Current st)).
+      specialize (Hunsat (as_valuation st)).
       pose proof (query_init_state_bad_spec b).
       unfold SMTLib.smt_reflect in H. rewrite H in Hunsat. clear H.
       rewrite ! not_and_or_iff in Hunsat.
@@ -510,12 +587,13 @@ Section query_specs.
       SMTLib.smt_reflect
         (query_inductive_violation b)
         (fun ρ =>
-          let st t := state_of_valuation t ρ in
-          is_valid b (st Tag.Current)
-          /\ is_valid b (st Tag.Next)
-          /\ is_next b (st Tag.Current) (st Tag.Next)
-          /\ is_safe b (st Tag.Current)
-          /\ ~ is_safe b (st Tag.Next)
+          let st := state_of_valuation (Tag.tag_name Tag.Current) ρ in
+          let st' := state_of_valuation (Tag.tag_name Tag.Next) ρ in
+          is_valid b st
+          /\ is_valid b st'
+          /\ is_next b st st'
+          /\ is_safe b st
+          /\ ~ is_safe b st'
         ).
     Proof.
       simpl_reflect; expect 5.
@@ -544,7 +622,7 @@ Section query_specs.
         end
       end.
 
-    Let as_valuation_correct : forall {env} t st, state_of_valuation t (as_valuation st) = st t.
+    Let as_valuation_correct : forall {env} t st, state_of_valuation (Tag.tag_name t) (as_valuation st) = st t.
     Proof.
       unfold state_of_valuation, as_valuation.
       intros.
@@ -560,16 +638,16 @@ Section query_specs.
 
     Lemma query_inductive_violation_unsat b :
       SMTLib.unsatisfiable (query_inductive_violation b) ->
-      forall st,
-        is_valid b (st Tag.Current) ->
-        is_valid b (st Tag.Next) ->
-        is_next b (st Tag.Current) (st Tag.Next) ->
-        is_safe b (st Tag.Current) ->
-        is_safe b (st Tag.Next).
+      forall st st',
+        is_valid b st ->
+        is_valid b st' ->
+        is_next b st st' ->
+        is_safe b st ->
+        is_safe b st'.
     Proof.
       simpl.
-      intros Hunsat st Hvalid1 Hvalid2 Htransition Hsafe1.
-      specialize (Hunsat (as_valuation st)).
+      intros Hunsat st st' Hvalid1 Hvalid2 Htransition Hsafe1.
+      specialize (Hunsat (as_valuation (Tag.select st st'))).
       pose proof (query_inductive_violation_spec b) as H.
       unfold SMTLib.smt_reflect in H. rewrite H in Hunsat. clear H.
       rewrite ! not_and_or_iff in Hunsat.
@@ -582,18 +660,18 @@ Section query_specs.
     Qed.
   End inductive.
 
-  (* Might need strenghtening: if a name exists in both then it has the same sort *)
-  Definition states_consistent {env1 env2} (st1 : @State.t env1) (st2 : @State.t env2) :=
-    forall name sort (wf1 : env1 name = Some sort) (wf2 : env2 name = Some sort),
-    st1 _ (Ref.Mk env1 sort name wf1) = st2 _ (Ref.Mk env2 sort name wf2).
+  Definition states_match_on {env1 env2} (m : NameMap.t env1 env2) (st1 : @State.t env1) (st2 : @State.t env2) :=
+    forall n1 n2 (common : In (n1, n2) (NameMap.pairs m)),
+      let '(s; (r1, r2)) := NameMap.refs_of_names m n1 n2 common in
+      st1 s r1 = st2 s r2.
     
   Section property_refinement.
-    Lemma query_refines_property_spec b1 b2 :
+    Lemma query_refines_property_spec b1 b2 m :
       SMTLib.smt_reflect
-        (query_refines_property b1 b2)
+        (query_refines_property b1 b2 m)
         (fun ρ =>
-          let st1 := state_of_valuation Tag.Current ρ in
-          let st2 := state_of_valuation Tag.Current ρ in
+          let st1 := state_of_valuation (NameMap.tag m NameMap.Tag.Original) ρ in
+          let st2 := state_of_valuation (NameMap.tag m NameMap.Tag.Certificate) ρ in
           is_valid b1 st1
           /\ is_valid b2 st2
           /\ is_safe b2 st2
@@ -607,96 +685,88 @@ Section query_specs.
       - apply transfer_prop_spec.
     Qed.
 
-    Let as_valuation {env1 env2} (st1 : @State.t env1) (st2 : @State.t env2): SMTLib.valuation := fun c =>
-      match Tag.untag_name Tag.Current (SMTLib.symName c) with
-      | None => 
-        match SMTLib.symSort c as s return SMTLib.interp_sort s with
-        | SMTLib.Sort_BitVec w_smt => BV.zeros w_smt
-        | SMTLib.Sort_Bool => false
+    Let as_valuation {env_orig env_cert} (st_orig : @State.t env_orig) (st_cert : @State.t env_cert)
+        : SMTLib.valuation := fun c =>
+      match SMTLib.symSort c as s return SMTLib.interp_sort s with
+      | SMTLib.Sort_BitVec w =>
+        let read {env} (st : @State.t env) name :=
+          match dec (env name = Some (Sort.BitVec w)) with
+          | left wf => st _ (Ref.Mk env _ name wf)
+          | right _ => BV.zeros w
+          end in
+        match NameMap.Tag.split_name (SMTLib.symName c) with
+        | Some (NameMap.Tag.Original, name) => read st_orig name
+        | Some (NameMap.Tag.Certificate, name) => read st_cert name
+        | None => BV.zeros w
         end
-      | Some name => 
-        match SMTLib.symSort c as s return SMTLib.interp_sort s with
-        | SMTLib.Sort_BitVec w_smt =>
-          match dec (env1 name = Some (Sort.BitVec w_smt)) with
-          | left E => st1 _ (Ref.Mk env1 (Sort.BitVec w_smt) name E)
-          | right _ =>
-            match dec (env2 name = Some (Sort.BitVec w_smt)) with
-            | left E => st2 _ (Ref.Mk env2 (Sort.BitVec w_smt) name E)
-            | right _ => BV.zeros w_smt
-            end
-          end
-        | SMTLib.Sort_Bool => false
-        end
+      | SMTLib.Sort_Bool => false
       end.
 
-    Let as_valuation_correct1 env1 env2 (st1 : @State.t env1) (st2 : @State.t env2) :
-      state_of_valuation Tag.Current (as_valuation st1 st2) = st1.
+    Let as_valuation_correct_orig {env_orig env_cert} (m : NameMap.t env_orig env_cert)
+        (st_orig : @State.t env_orig) (st_cert : @State.t env_cert) :
+      state_of_valuation (NameMap.tag m NameMap.Tag.Original) (as_valuation st_orig st_cert) = st_orig.
     Proof.
-      unfold state_of_valuation, as_valuation.
-      intros.
-      apply functional_extensionality_dep. intros s.
+      apply functional_extensionality_dep. intros [w].
       apply functional_extensionality_dep. intros [name Hsort].
-      simpl.
-      destruct s as [w]; expect 1.
-      simpl.
+      unfold state_of_valuation, as_valuation. simpl.
+      rewrite NameMap.split_tag_orig.
       rewrite dec_yes with (prf := Hsort).
       reflexivity.
     Qed.
 
-    Let as_valuation_correct2 env1 env2 (st1 : @State.t env1) (st2 : @State.t env2) :
-      states_consistent st1 st2 ->
-      state_of_valuation Tag.Current (as_valuation st1 st2) = st2.
+    Let as_valuation_correct_cert {env_orig env_cert} (m : NameMap.t env_orig env_cert)
+        (st_orig : @State.t env_orig) (st_cert : @State.t env_cert) :
+      states_match_on m st_orig st_cert ->
+      state_of_valuation (NameMap.tag m NameMap.Tag.Certificate) (as_valuation st_orig st_cert) = st_cert.
     Proof.
-      unfold state_of_valuation, as_valuation.
-      intros Hconsistent.
-      apply functional_extensionality_dep. intros s.
+      intros Hmatch. apply functional_extensionality_dep. intros [w].
       apply functional_extensionality_dep. intros [name Hsort].
-      simpl.
-      destruct s as [w]; expect 1.
-      simpl.
-      destruct (dec (env1 name = Some (Sort.BitVec w))).
-      - apply (Hconsistent _ (Sort.BitVec w)).
-      - rewrite dec_yes with (prf := Hsort).
-        reflexivity.
+      unfold state_of_valuation, as_valuation. simpl.
+      (* TODO: AI proof. Clean me up. *)
+      destruct (NameMap.split_tag_cert m name) as [Hprivate | [orig [Hin Hshared]]].
+      - rewrite Hprivate, dec_yes with (prf := Hsort). reflexivity.
+      - rewrite Hshared. specialize (Hmatch orig name Hin).
+        unfold NameMap.refs_of_names in Hmatch.
+        destruct (NameMap.env_wf m orig name Hin) as [s [Horig Hcert]].
+        assert (s = Sort.BitVec w) by congruence. subst s.
+        rewrite dec_yes with (prf := Horig).
+        replace Hsort with Hcert by apply ProofIrrelevance.proof_irrelevance.
+        exact Hmatch.
     Qed.
 
-    Lemma query_refines_property_unsat b1 b2 :
-      SMTLib.unsatisfiable (query_refines_property b1 b2) ->
-      forall (st1 : @State.t (btorEnv b1)) (st2 : @State.t (btorEnv b2)),
-        states_consistent st1 st2 -> (* ! Not from query. External assumption. ! *)
-        is_valid b1 st1 ->
-        is_valid b2 st2 ->
-        is_safe b2 st2 ->
-        is_safe b1 st1.
+    Lemma query_refines_property_unsat orig cert m :
+      SMTLib.unsatisfiable (query_refines_property orig cert m) ->
+      forall (st_orig : @State.t (btorEnv orig)) (st_cert : @State.t (btorEnv cert)),
+        states_match_on m st_orig st_cert ->
+        is_valid orig st_orig ->
+        is_valid cert st_cert ->
+        is_safe cert st_cert ->
+        is_safe orig st_orig.
     Proof.
-      intros Hunsat st1 st2 Hconsistent Hvalid1 Hvalid2 Hsafe2.
-      specialize (Hunsat (as_valuation st1 st2)).
-      pose proof (query_refines_property_spec b1 b2) as H.
-      unfold SMTLib.smt_reflect in H. rewrite H in Hunsat. clear H.
-      rewrite ! as_valuation_correct1 in Hunsat.
-      rewrite ! as_valuation_correct2 in Hunsat by exact Hconsistent.
-      rewrite ! not_and_or_iff in Hunsat.
-      do 3 rewrite imply_or_iff in Hunsat.
-      rewrite ! NNPP_iff in Hunsat.
-      apply Hunsat.
-      { apply Hvalid1. } { apply Hvalid2. } { apply Hsafe2. }
+      intros Hunsat st_orig st_cert Hmatch Hvalid_orig Hvalid_cert Hsafe_cert.
+      apply NNPP. intro Hunsafe_orig.
+      apply (Hunsat (as_valuation st_orig st_cert)).
+      apply (proj2 (query_refines_property_spec orig cert m _)).
+      rewrite as_valuation_correct_orig.
+      rewrite as_valuation_correct_cert by exact Hmatch.
+      auto.
     Qed.
   End property_refinement.
   
   Section reset_refinement.
-    Lemma query_refines_reset_spec b1 b2 :
+    Lemma query_refines_reset_spec b1 b2 m :
       SMTLib.smt_reflect
-        (query_refines_reset b1 b2)
+        (query_refines_reset b1 b2 m)
         (fun ρ =>
           (* These will be the same, restricted to their own envs *)
-          let st1 := state_of_valuation Tag.Current ρ in
-          let st2 := state_of_valuation Tag.Current ρ in
+          let st1 := state_of_valuation (NameMap.tag m NameMap.Tag.Original) ρ in
+          let st2 := state_of_valuation (NameMap.tag m NameMap.Tag.Certificate) ρ in
           is_valid b1 st1
           /\ is_initial b1 st1
-          /\ ~ (is_valid b2 st2 /\ is_initial b2 st2)
+          /\ is_valid b2 st2
+          /\ ~ is_initial b2 st2
         ).
     Proof.
-      unfold is_valid_initial.
       simpl_reflect; expect 4.
       - apply transfer_combinational_spec.
       - apply transfer_state_init_spec.
@@ -704,97 +774,96 @@ Section query_specs.
       - apply transfer_state_init_spec.
     Qed.
 
-    (* Duplicated from above property refinement section *)
-    Let as_valuation {env1 env2} (st1 : @State.t env1) (st2 : @State.t env2): SMTLib.valuation := fun c =>
-      match Tag.untag_name Tag.Current (SMTLib.symName c) with
-      | None => 
-        match SMTLib.symSort c as s return SMTLib.interp_sort s with
-        | SMTLib.Sort_BitVec w_smt => BV.zeros w_smt
-        | SMTLib.Sort_Bool => false
+    (* TODO: Duplicated from above. Should probably remove duplication *)
+
+    Let as_valuation {env_orig env_cert} (st_orig : @State.t env_orig) (st_cert : @State.t env_cert)
+        : SMTLib.valuation := fun c =>
+      match SMTLib.symSort c as s return SMTLib.interp_sort s with
+      | SMTLib.Sort_BitVec w =>
+        let read {env} (st : @State.t env) name :=
+          match dec (env name = Some (Sort.BitVec w)) with
+          | left wf => st _ (Ref.Mk env _ name wf)
+          | right _ => BV.zeros w
+          end in
+        match NameMap.Tag.split_name (SMTLib.symName c) with
+        | Some (NameMap.Tag.Original, name) => read st_orig name
+        | Some (NameMap.Tag.Certificate, name) => read st_cert name
+        | None => BV.zeros w
         end
-      | Some name => 
-        match SMTLib.symSort c as s return SMTLib.interp_sort s with
-        | SMTLib.Sort_BitVec w_smt =>
-          match dec (env1 name = Some (Sort.BitVec w_smt)) with
-          | left E => st1 _ (Ref.Mk env1 (Sort.BitVec w_smt) name E)
-          | right _ =>
-            match dec (env2 name = Some (Sort.BitVec w_smt)) with
-            | left E => st2 _ (Ref.Mk env2 (Sort.BitVec w_smt) name E)
-            | right _ => BV.zeros w_smt
-            end
-          end
-        | SMTLib.Sort_Bool => false
-        end
+      | SMTLib.Sort_Bool => false
       end.
 
-    Let as_valuation_correct1 env1 env2 (st1 : @State.t env1) (st2 : @State.t env2) :
-      state_of_valuation Tag.Current (as_valuation st1 st2) = st1.
+    Let as_valuation_correct_orig {env_orig env_cert} (m : NameMap.t env_orig env_cert)
+        (st_orig : @State.t env_orig) (st_cert : @State.t env_cert) :
+      state_of_valuation (NameMap.tag m NameMap.Tag.Original) (as_valuation st_orig st_cert) = st_orig.
     Proof.
-      unfold state_of_valuation, as_valuation.
-      intros.
-      apply functional_extensionality_dep. intros s.
+      apply functional_extensionality_dep. intros [w].
       apply functional_extensionality_dep. intros [name Hsort].
-      simpl.
-      destruct s as [w]; expect 1.
-      simpl.
+      unfold state_of_valuation, as_valuation. simpl.
+      rewrite NameMap.split_tag_orig.
       rewrite dec_yes with (prf := Hsort).
       reflexivity.
     Qed.
 
-    Let as_valuation_correct2 env1 env2 (st1 : @State.t env1) (st2 : @State.t env2) :
-      states_consistent st1 st2 ->
-      state_of_valuation Tag.Current (as_valuation st1 st2) = st2.
+    Let as_valuation_correct_cert {env_orig env_cert} (m : NameMap.t env_orig env_cert)
+        (st_orig : @State.t env_orig) (st_cert : @State.t env_cert) :
+      states_match_on m st_orig st_cert ->
+      state_of_valuation (NameMap.tag m NameMap.Tag.Certificate) (as_valuation st_orig st_cert) = st_cert.
     Proof.
-      unfold state_of_valuation, as_valuation.
-      intros Hconsistent.
-      apply functional_extensionality_dep. intros s.
+      intros Hmatch. apply functional_extensionality_dep. intros [w].
       apply functional_extensionality_dep. intros [name Hsort].
-      simpl.
-      destruct s as [w]; expect 1.
-      simpl.
-      destruct (dec (env1 name = Some (Sort.BitVec w))).
-      - apply (Hconsistent _ (Sort.BitVec w)).
-      - rewrite dec_yes with (prf := Hsort).
-        reflexivity.
+      unfold state_of_valuation, as_valuation. simpl.
+      (* TODO: AI proof. Clean me up. *)
+      destruct (NameMap.split_tag_cert m name) as [Hprivate | [orig [Hin Hshared]]].
+      - rewrite Hprivate, dec_yes with (prf := Hsort). reflexivity.
+      - rewrite Hshared. specialize (Hmatch orig name Hin).
+        unfold NameMap.refs_of_names in Hmatch.
+        destruct (NameMap.env_wf m orig name Hin) as [s [Horig Hcert]].
+        assert (s = Sort.BitVec w) by congruence. subst s.
+        rewrite dec_yes with (prf := Horig).
+        replace Hsort with Hcert by apply ProofIrrelevance.proof_irrelevance.
+        exact Hmatch.
     Qed.
 
-    Lemma query_refines_reset_unsat b1 b2 :
-      SMTLib.unsatisfiable (query_refines_reset b1 b2) ->
-      forall (st1 : @State.t (btorEnv b1)) (st2 : @State.t (btorEnv b2)),
-        states_consistent st1 st2 -> (* ! Not from query. External assumption. ! *)
-        is_valid b1 st1 ->
-        is_initial b1 st1 ->
-        (is_valid b2 st2 /\ is_initial b2 st2).
+    Lemma query_refines_reset_unsat orig cert m :
+      SMTLib.unsatisfiable (query_refines_reset orig cert m) ->
+      forall (st_orig : @State.t (btorEnv orig)) (st_cert : @State.t (btorEnv cert)),
+        states_match_on m st_orig st_cert -> (* ! Not from query. External assumption. ! *)
+        is_valid orig st_orig ->
+        is_initial orig st_orig ->
+        is_valid cert st_cert ->
+        is_initial cert st_cert.
     Proof.
-      intros Hunsat st1 st2 Hconsistent Hvalid1 Hinitial1.
-      specialize (Hunsat (as_valuation st1 st2)).
-      pose proof (query_refines_reset_spec b1 b2) as H.
-      unfold SMTLib.smt_reflect in H. rewrite H in Hunsat. clear H.
-      rewrite ! not_and_or_iff in Hunsat.
-      do 2 rewrite imply_or_iff in Hunsat.
-      rewrite <- not_and_or_iff in Hunsat.
-      rewrite ! NNPP_iff in Hunsat.
-      rewrite ! as_valuation_correct1 in Hunsat.
-      rewrite ! as_valuation_correct2 in Hunsat by exact Hconsistent.
-      apply Hunsat.
-      { apply Hvalid1. } { apply Hinitial1. }
+      intros Hunsat st_orig st_cert Hmatch Hvalid_orig Hinitial_orig Hvalid_cert.
+      apply NNPP. intro Hnon_initial_cert.
+      apply (Hunsat (as_valuation st_orig st_cert)).
+      apply (proj2 (query_refines_reset_spec orig cert m _)).
+      rewrite as_valuation_correct_orig.
+      rewrite as_valuation_correct_cert by exact Hmatch.
+      auto.
     Qed.
   End reset_refinement.
 
   Section transition_refinement.
-    Lemma query_refines_transition_spec b1 b2 :
+    Lemma query_refines_transition_spec b1 b2 m :
       SMTLib.smt_reflect
-        (query_refines_transition b1 b2)
+        (query_refines_transition b1 b2 m)
         (fun ρ =>
           (* These will be the same, restricted to their own envs *)
-          let st1 t := state_of_valuation t ρ in
-          let st2 t := state_of_valuation t ρ in
-          is_valid b1 (st1 Tag.Current)
-          /\ is_valid b1 (st1 Tag.Next)
-          /\ is_next b1 (st1 Tag.Current) (st1 Tag.Next)
-          /\ ~ (is_valid b2 (st2 Tag.Current)
-             /\ is_valid b2 (st2 Tag.Next)
-             /\ is_next b2 (st2 Tag.Current) (st2 Tag.Next))).
+          let n_orig_current n := Tag.tag_name Tag.Current (NameMap.tag m NameMap.Tag.Original    n) in
+          let st_orig_current := state_of_valuation n_orig_current ρ in
+          let n_orig_next n    := Tag.tag_name Tag.Next    (NameMap.tag m NameMap.Tag.Original    n) in
+          let st_orig_next := state_of_valuation n_orig_next ρ in
+          let n_cert_current n := Tag.tag_name Tag.Current (NameMap.tag m NameMap.Tag.Certificate n) in
+          let st_cert_current := state_of_valuation n_cert_current ρ in
+          let n_cert_next n    := Tag.tag_name Tag.Next    (NameMap.tag m NameMap.Tag.Certificate n) in
+          let st_cert_next := state_of_valuation n_cert_next ρ in
+          is_valid b1 st_orig_current
+          /\ is_valid b1 st_orig_next
+          /\ is_next b1 st_orig_current st_orig_next
+          /\ is_valid b2 st_cert_current
+          /\ is_valid b2 st_cert_next
+          /\ ~ is_next b2 st_cert_current st_cert_next).
     Proof.
       simpl_reflect; expect 6.
       - apply transfer_combinational_spec.
@@ -805,87 +874,131 @@ Section query_specs.
       - apply transfer_state_next_spec.
     Qed.
 
-    Let as_valuation {env1 env2} (st1 : Tag.t -> @State.t env1) (st2 : Tag.t -> @State.t env2) : SMTLib.valuation := fun c =>
-      match Tag.split_name (SMTLib.symName c) with
-      | None => 
-        match SMTLib.symSort c as s return SMTLib.interp_sort s with
-        | SMTLib.Sort_BitVec w_smt => BV.zeros w_smt
-        | SMTLib.Sort_Bool => false
-        end
-      | Some (t, name) => 
-        match SMTLib.symSort c as s return SMTLib.interp_sort s with
-        | SMTLib.Sort_BitVec w_smt =>
-          match dec (env1 name = Some (Sort.BitVec w_smt)) with
-          | left E => st1 t _ (Ref.Mk env1 (Sort.BitVec w_smt) name E)
-          | right _ =>
-            match dec (env2 name = Some (Sort.BitVec w_smt)) with
-            | left E => st2 t _ (Ref.Mk env2 (Sort.BitVec w_smt) name E)
-            | right _ => BV.zeros w_smt
-            end
+    Let as_valuation {env1 env2}
+        (st_orig_current st_orig_next : @State.t env1)
+        (st_cert_current st_cert_next : @State.t env2) : SMTLib.valuation := fun c =>
+      match SMTLib.symSort c as s return SMTLib.interp_sort s with
+      | SMTLib.Sort_BitVec w =>
+        let read {env} (st : @State.t env) name :=
+          match dec (env name = Some (Sort.BitVec w)) with
+          | left wf => st _ (Ref.Mk env _ name wf)
+          | right _ => BV.zeros w
+          end in
+        match Tag.split_name (SMTLib.symName c) with
+        | Some (Tag.Current, tg_name) =>
+          match NameMap.Tag.split_name tg_name with
+          | Some (NameMap.Tag.Original, name) => read st_orig_current name
+          | Some (NameMap.Tag.Certificate, name) => read st_cert_current name
+          | None => BV.zeros w
           end
-        | SMTLib.Sort_Bool => false
+        | Some (Tag.Next, tg_name) =>
+          match NameMap.Tag.split_name tg_name with
+          | Some (NameMap.Tag.Original, name) => read st_orig_next name
+          | Some (NameMap.Tag.Certificate, name) => read st_cert_next name
+          | None => BV.zeros w
+          end
+        | None => BV.zeros w
         end
+      | SMTLib.Sort_Bool => false
       end.
 
-    Let as_valuation_correct1 env1 env2 (st1 : Tag.t -> @State.t env1) (st2 : Tag.t -> @State.t env2) t :
-      state_of_valuation t (as_valuation st1 st2) = st1 t.
+    Let as_valuation_correct_orig_current env1 env2 (m : NameMap.t env1 env2)
+        (st_orig_current st_orig_next : @State.t env1)
+        (st_cert_current st_cert_next : @State.t env2) :
+      state_of_valuation (fun n => Tag.tag_name Tag.Current (NameMap.tag m NameMap.Tag.Original n))
+        (as_valuation st_orig_current st_orig_next st_cert_current st_cert_next) = st_orig_current.
     Proof.
-      unfold state_of_valuation, as_valuation.
-      intros.
-      apply functional_extensionality_dep. intros s.
+      apply functional_extensionality_dep. intros [w].
       apply functional_extensionality_dep. intros [name Hsort].
-      simpl.
-      destruct s as [w]; expect 1.
-      rewrite Tag.split_tag_name.
-      simpl.
+      unfold state_of_valuation, as_valuation. simpl.
+      rewrite NameMap.split_tag_orig.
       rewrite dec_yes with (prf := Hsort).
       reflexivity.
     Qed.
 
-    Let as_valuation_correct2 env1 env2 (st1 : Tag.t -> @State.t env1) (st2 : Tag.t -> @State.t env2) t :
-      states_consistent (st1 t) (st2 t) ->
-      state_of_valuation t (as_valuation st1 st2) = st2 t.
+    Let as_valuation_correct_orig_next env1 env2 (m : NameMap.t env1 env2)
+        (st_orig_current st_orig_next : @State.t env1)
+        (st_cert_current st_cert_next : @State.t env2) :
+      state_of_valuation (fun n => Tag.tag_name Tag.Next (NameMap.tag m NameMap.Tag.Original n))
+        (as_valuation st_orig_current st_orig_next st_cert_current st_cert_next) = st_orig_next.
     Proof.
-      unfold state_of_valuation, as_valuation.
-      intros Hconsistent.
-      apply functional_extensionality_dep. intros s.
+      apply functional_extensionality_dep. intros [w].
       apply functional_extensionality_dep. intros [name Hsort].
-      simpl.
-      destruct s as [w]; expect 1.
-      rewrite Tag.split_tag_name.
-      simpl.
-      destruct (dec (env1 name = Some (Sort.BitVec w))).
-      - apply (Hconsistent _ (Sort.BitVec w)).
-      - rewrite dec_yes with (prf := Hsort).
-        reflexivity.
+      unfold state_of_valuation, as_valuation. simpl.
+      rewrite NameMap.split_tag_orig.
+      rewrite dec_yes with (prf := Hsort).
+      reflexivity.
     Qed.
 
-    Lemma query_refines_transition_unsat b1 b2 :
-      SMTLib.unsatisfiable (query_refines_transition b1 b2) ->
-      forall (st1 : Tag.t -> @State.t (btorEnv b1)) (st2 : Tag.t -> @State.t (btorEnv b2)),
-        states_consistent (st1 Tag.Current) (st2 Tag.Current) -> (* ! Not from query. External assumption. ! *)
-        states_consistent (st1 Tag.Next) (st2 Tag.Next) -> (* ! Not from query. External assumption. ! *)
-        is_valid b1 (st1 Tag.Current) ->
-        is_valid b1 (st1 Tag.Next) ->
-        is_next b1 (st1 Tag.Current) (st1 Tag.Next) ->
-        ( is_valid b2 (st2 Tag.Current)
-        /\ is_valid b2 (st2 Tag.Next)
-        /\ is_next b2 (st2 Tag.Current) (st2 Tag.Next)).
+    Let as_valuation_correct_cert_current env1 env2 (m : NameMap.t env1 env2)
+        (st_orig_current st_orig_next : @State.t env1)
+        (st_cert_current st_cert_next : @State.t env2) :
+      states_match_on m st_orig_current st_cert_current ->
+      state_of_valuation (fun n => Tag.tag_name Tag.Current (NameMap.tag m NameMap.Tag.Certificate n))
+        (as_valuation st_orig_current st_orig_next st_cert_current st_cert_next) = st_cert_current.
     Proof.
-      intros Hunsat st1 st2 Hconsistent_current Hconsistent_next
-             Hvalid1_current Hvalid1_next Htransition1.
-      specialize (Hunsat (as_valuation st1 st2)).
-      pose proof (query_refines_transition_spec b1 b2) as H.
-      unfold SMTLib.smt_reflect in H. rewrite H in Hunsat. clear H.
-      rewrite ! as_valuation_correct1 in Hunsat.
-      rewrite ! as_valuation_correct2 in Hunsat by auto.
-      rewrite ! not_and_or_iff in Hunsat.
-      do 3 rewrite imply_or_iff in Hunsat.
-      do 2 rewrite <- not_and_or_iff in Hunsat.
-      rewrite ! NNPP_iff in Hunsat.
-      apply Hunsat.
-      { apply Hvalid1_current. } { apply Hvalid1_next. }
-      { apply Htransition1. }
+      intros Hmatch. apply functional_extensionality_dep. intros [w].
+      apply functional_extensionality_dep. intros [name Hsort].
+      unfold state_of_valuation, as_valuation. simpl.
+      destruct (NameMap.split_tag_cert m name) as [Hprivate | [orig [Hin Hshared]]].
+      - rewrite Hprivate, dec_yes with (prf := Hsort). reflexivity.
+      - rewrite Hshared. specialize (Hmatch orig name Hin).
+        unfold NameMap.refs_of_names in Hmatch.
+        destruct (NameMap.env_wf m orig name Hin) as [s [Horig Hcert]].
+        assert (s = Sort.BitVec w) by congruence. subst s.
+        rewrite dec_yes with (prf := Horig).
+        replace Hsort with Hcert by apply ProofIrrelevance.proof_irrelevance.
+        exact Hmatch.
+    Qed.
+
+    Let as_valuation_correct_cert_next env1 env2 (m : NameMap.t env1 env2)
+        (st_orig_current st_orig_next : @State.t env1)
+        (st_cert_current st_cert_next : @State.t env2) :
+      states_match_on m st_orig_next st_cert_next ->
+      state_of_valuation (fun n => Tag.tag_name Tag.Next (NameMap.tag m NameMap.Tag.Certificate n))
+        (as_valuation st_orig_current st_orig_next st_cert_current st_cert_next) = st_cert_next.
+    Proof.
+      intros Hmatch. apply functional_extensionality_dep. intros [w].
+      apply functional_extensionality_dep. intros [name Hsort].
+      unfold state_of_valuation, as_valuation. simpl.
+      destruct (NameMap.split_tag_cert m name) as [Hprivate | [orig [Hin Hshared]]].
+      - rewrite Hprivate, dec_yes with (prf := Hsort). reflexivity.
+      - rewrite Hshared. specialize (Hmatch orig name Hin).
+        unfold NameMap.refs_of_names in Hmatch.
+        destruct (NameMap.env_wf m orig name Hin) as [s [Horig Hcert]].
+        assert (s = Sort.BitVec w) by congruence. subst s.
+        rewrite dec_yes with (prf := Horig).
+        replace Hsort with Hcert by apply ProofIrrelevance.proof_irrelevance.
+        exact Hmatch.
+    Qed.
+
+    Lemma query_refines_transition_unsat b1 b2 m :
+      SMTLib.unsatisfiable (query_refines_transition b1 b2 m) ->
+      forall (st_orig_current st_orig_next : @State.t (btorEnv b1))
+        (st_cert_current st_cert_next : @State.t (btorEnv b2)),
+        states_match_on m st_orig_current st_cert_current ->
+        states_match_on m st_orig_next st_cert_next ->
+        is_valid b1 st_orig_current ->
+        is_valid b1 st_orig_next ->
+        is_next b1 st_orig_current st_orig_next ->
+        is_valid b2 st_cert_current ->
+        is_valid b2 st_cert_next ->
+        is_next b2 st_cert_current st_cert_next.
+    Proof.
+      intros Hunsat * Hconsistent_current Hconsistent_next
+             Hvalid_orig_current Hvalid_orig_next 
+             Htransition_orig
+             Hvalid_cert_current Hvalid_cert_next.
+      apply NNPP. intros Hnot_transition_cert.
+      apply (Hunsat (as_valuation st_orig_current st_orig_next st_cert_current st_cert_next)).
+      apply (proj2 (query_refines_transition_spec b1 b2 m _)).
+      simpl.
+      rewrite !
+        as_valuation_correct_orig_current,
+        as_valuation_correct_orig_next,
+        as_valuation_correct_cert_current,
+        as_valuation_correct_cert_next by assumption.
+      auto 7.
     Qed.
   End transition_refinement.
 End query_specs.
@@ -900,14 +1013,14 @@ Section correctness.
     safe_model b.
   Proof.
     intro Hinit_safe_unsat.
-    assert (Hinit_safe : forall st, is_valid_initial b st -> is_safe b st).
-      { intros st [Hvalid Hinitial]. apply query_init_state_bad_unsat. all: assumption. }
+    assert (Hinit_safe : forall st, is_valid b st -> is_initial b st -> is_safe b st).
+      { intros st Hvalid Hinitial. apply query_init_state_bad_unsat. all: assumption. }
     clear Hinit_safe_unsat.
 
     intro Htransition_safe_unsat.
-    assert (Htransition_safe : forall st1 st2, is_valid_next b st1 st2 -> is_safe b st1 -> is_safe b st2). {
-      intros st1 st2 [Hvalid1 [Hvalid2 Hstep]] Hsafe.
-      apply query_inductive_violation_unsat with (st := Tag.select st1 st2).
+    assert (Htransition_safe : forall st1 st2, is_valid b st1 -> is_valid b st2 -> is_next b st1 st2 -> is_safe b st1 -> is_safe b st2). {
+      intros st1 st2 Hvalid1 Hvalid2 Hstep Hsafe.
+      apply query_inductive_violation_unsat with (st:=st1) (st':=st2).
       all: assumption.
     }
     clear Htransition_safe_unsat.
@@ -915,82 +1028,111 @@ Section correctness.
     intros st Hreachable.
     unfold safe_model.
     destruct Hreachable as [st [Hvalid Hinitial] | st0 st [Hvalid Hinitial] Hreachable].
-    - apply Hinit_safe. crush.
+    - apply Hinit_safe; assumption.
     - assert (Hsafe0 : is_safe b st0) by (apply Hinit_safe; crush).
       clear Hinitial Hvalid.
-      induction Hreachable. all: eauto.
+      induction Hreachable. all: intuition eauto.
   Qed.
 
-  #[program]
-  Definition transfer_state {env1} env2 st1 : {st2 | @states_consistent env1 env2 st1 st2} :=
+  Definition transfer_state {env1 env2} (m : NameMap.t env1 env2) (st1 : @State.t env1) : @State.t env2 :=
     fun s r =>
-      match dec (env1 (Ref.refName r) = Some s) with
-      | left wf => st1 s (Ref.Mk env1 s (Ref.refName r) wf)
-      | right _ => match s with Sort.BitVec n => BV.zeros n end
+      match find (fun entry => String.eqb (snd entry) (Ref.refName r)) (NameMap.pairs m) with
+      | Some (src, _) =>
+        match dec (env1 src = Some s) with
+        | left wf => st1 s (Ref.Mk env1 s src wf)
+        | right _ => State.empty_default s r
+        end
+      | None => State.empty_default s r
       end.
-  Next Obligation.
-    intros name sort wf1 wf2. simpl.
-    rewrite dec_yes with (prf := wf1). reflexivity.
+
+  Lemma transfer_state_match {env1 env2} (m : NameMap.t env1 env2) (st : @State.t env1) :
+    states_match_on m st (transfer_state m st).
+  Proof.
+    intros src dst Hin. unfold NameMap.refs_of_names, transfer_state.
+    destruct (NameMap.env_wf m src dst Hin) as [s [wf1 wf2]]. cbn [Ref.refName].
+    destruct (find (fun entry => String.eqb (snd entry) dst) (NameMap.pairs m))
+      as [[k d]|] eqn:Hfind.
+    - apply find_some in Hfind as [Hentry Heq]. apply String.eqb_eq in Heq.
+      change (d = dst) in Heq. subst d.
+      replace k with src by (eapply (NameMap.unique_orig m); eassumption).
+      now rewrite dec_yes with (prf := wf1).
+    - apply find_none with (x := (src, dst)) in Hfind; [|exact Hin].
+      cbn in Hfind. now rewrite String.eqb_refl in Hfind.
   Qed.
+
+  Lemma transfer_state_valid b1 b2 (m : NameMap.t (btorEnv b1) (btorEnv b2)) st1 :
+    is_valid b2 (transfer_state m st1).
+  Proof. Admitted.
 
   (* See: Baier, Christel. Principles of model checking. 2008. pp 497 (Definition 7.47) *)
   (* TODO: Not sure how validity fits in here *)
 
   (* Definition 7.47 - (A) *)
-  Definition refines_initial b1 b2 :=
-    forall st1, is_valid_initial b1 st1 ->
-      exists st2, is_valid_initial b2 st2
-           /\ states_consistent st1 st2.
+  Definition refines_initial b1 b2 m :=
+    forall st1,
+      is_valid b1 st1 ->
+      is_initial b1 st1 ->
+      exists st2, is_valid b2 st2
+           /\ is_initial b2 st2
+           /\ states_match_on m st1 st2.
 
-  Theorem query_refines_reset_correct b1 b2 :
-    SMTLib.unsatisfiable (query_refines_reset b1 b2) ->
-    refines_initial b1 b2.
+  Theorem query_refines_reset_correct b1 b2 m :
+    SMTLib.unsatisfiable (query_refines_reset b1 b2 m) ->
+    refines_initial b1 b2 m.
   Proof.
-    intros Hunsat st1 Hvalid_initial.
-    destruct (transfer_state (btorEnv b2) st1) as [st2 Hconsistent].
-    pose proof (query_refines_reset_unsat b1 b2).
-    crush.
+    intros Hunsat st1 Hvalid1 Hinitial1.
+    pose (st2 := transfer_state m st1).
+    assert (Hmatch : states_match_on m st1 st2) by apply transfer_state_match.
+    assert (Hvalid2 : is_valid b2 st2) by apply transfer_state_valid.
+    assert (Hinitial2 : is_initial b2 st2). {
+      eapply query_refines_reset_unsat; (split + idtac); eassumption.
+    }
+    eauto.
   Qed.
 
   (* Definition 7.47 - (B.2) *)
-  Definition refines_transition b1 b2 :=
+  Definition refines_transition b1 b2 m :=
     forall st1 st2 st1',
-      states_consistent st1 st2 ->
-      is_valid_next b1 st1 st1' ->
-      exists st2', is_valid_next b2 st2 st2'
-            /\ states_consistent st1' st2'.
+      states_match_on m st1 st2 ->
+      is_valid b1 st1 ->
+      is_valid b1 st1' ->
+      is_next b1 st1 st1' ->
+      is_valid b2 st2 ->
+      exists st2', is_valid b2 st2'
+            /\ is_next b2 st2 st2'
+            /\ states_match_on m st1' st2'.
 
-  Theorem query_refines_transition_correct b1 b2 :
-    SMTLib.unsatisfiable (query_refines_transition b1 b2) ->
-    refines_transition b1 b2.
+  Theorem query_refines_transition_correct b1 b2 m :
+    SMTLib.unsatisfiable (query_refines_transition b1 b2 m) ->
+    refines_transition b1 b2 m.
   Proof.
-    intros Hunsat st1 st2 st1' Hconsistent Htransition1.
-    destruct (transfer_state (btorEnv b2) st1') as [st2' Hconsistent'].
-    pose proof (query_refines_transition_unsat b1 b2 Hunsat (Tag.select st1 st1') (Tag.select st2 st2')).
-    crush.
+    intros Hunsat st1 st2 st1' Hmatch Hvalid1 Hvalid1' Htransition1 Hvalid2.
+    pose (st2' := transfer_state m st1').
+    assert (Hmatch' : states_match_on m st1' st2') by apply transfer_state_match.
+    assert (Hvalid2' : is_valid b2 st2') by apply transfer_state_valid.
+    assert (Htransition2 : is_next b2 st2 st2'). {
+      eapply query_refines_transition_unsat; eassumption.
+    }
+    eauto.
   Qed.
 
   (* Definition 7.47 - (B.1)
      Baier uses equality here, but I think we can relax that to (inverse) implication
    *)
-  Definition refines_property b1 b2 :=
+  Definition refines_property b1 b2 m :=
     forall st1 st2,
-      states_consistent st1 st2 ->
+      states_match_on m st1 st2 ->
       is_valid b1 st1 ->
       is_valid b2 st2 ->
       is_safe b2 st2 ->
       is_safe b1 st1.
 
-  Theorem query_refines_property_correct b1 b2 :
-    SMTLib.unsatisfiable (query_refines_property b1 b2) ->
-    refines_property b1 b2.
+  Theorem query_refines_property_correct b1 b2 m :
+    SMTLib.unsatisfiable (query_refines_property b1 b2 m) ->
+    refines_property b1 b2 m.
   Proof.
     intros Hunsat st1 st2 Hconsistent Hvalid1 Hvalid2 Hsafe2.
-    pose proof (query_refines_property_unsat b1 b2 Hunsat st1 st2 Hconsistent) as H.
-    apply H.
-    - exact Hvalid1.
-    - exact Hvalid2.
-    - exact Hsafe2.
+    eapply query_refines_property_unsat; eassumption.
   Qed.
 
   (* TODO : refines_transition gives single-step. Expand to multi-step *)
@@ -1014,66 +1156,63 @@ Section correctness.
       + eapply reachable_from_trans. all: eassumption.
   Qed.
 
-  Lemma transfer_reachability b1 b2 :
-    refines_initial b1 b2 ->
-    refines_transition b1 b2 ->
+  Lemma transfer_reachability b1 b2 m :
+    refines_initial b1 b2 m ->
+    refines_transition b1 b2 m ->
     forall st1,
       reachable b1 st1 ->
-      exists st2, reachable b2 st2 /\ states_consistent st1 st2.
+      exists st2, reachable b2 st2 /\ states_match_on m st1 st2.
   Proof.
     intros Hrefines_initial Hrefines_transition st1 Hreachable.
-    destruct Hreachable as [init1 Hinitial1| init1 st1 Hinitial1 Hreachable1].
-    - (* Almost `exact Hrefines_initial` *)
-      destruct (Hrefines_initial init1) as [init2 [Hvalid_initial2 Hconsistent]];
-        [crush|clear Hrefines_initial].
-      exists init2. split.
-      + apply ReachableInitial. exact Hvalid_initial2.
-      + exact Hconsistent.
-    - destruct (Hrefines_initial init1) as [init2 [Hinitial2 Hconsistent_init]];
-        [crush|clear Hrefines_initial].
+    destruct Hreachable as [init1 [Hvalid_init1 Hinitial1]| init1 st1 [Hvalid_init1 Hinitial1] Hreachable1].
+    - edestruct Hrefines_initial as [init2 [Hvalid2 [Hinit2 Hmatch]]]; try eassumption; expect 1.
+      clear Hrefines_initial.
+      exists init2. auto using ReachableInitial.
+    - edestruct Hrefines_initial as [init2 [Hvalid_init2 [Hinit2 Hmatch_init]]]; try eassumption; expect 1.
+      clear Hrefines_initial.
       apply clos_trans_tn1 in Hreachable1.
-      induction Hreachable1 as [st1 Hstep1 | st1 st1' Hstep1].
-      + destruct (Hrefines_transition init1 init2 st1) as [st2 [Hstep2 Hconsistent_st]];
+      induction Hreachable1 as [st1 [_ [Hvalid_st1 Hstep1]] | st1 st1' [Hvalid_st1 [Hvalid_st1' Hstep1]]].
+      + destruct (Hrefines_transition init1 init2 st1) as [st2 [Hvalid_st2 [Hstep2 Hmatch_st]]];
           try assumption; expect 1.
         exists st2. split.
-        * eapply (ReachableFrom _ init2).
-          -- exact Hinitial2.
-          -- apply t_step. exact Hstep2.
-        * exact Hconsistent_st.
-      + destruct IHHreachable1 as [st2 [Hreachable_st2 Hconsistent_st]].
-        destruct (Hrefines_transition st1 st2 st1') as [st2' [Hstep2 Hconsistent_st']];
+        * eapply (ReachableFrom _ init2); auto; expect 1.
+          apply t_step. eauto.
+        * exact Hmatch_st.
+      + destruct IHHreachable1 as [st2 [Hreachable_st2 Hmatch_st]].
+        assert (Hvalid_st2 : is_valid b2 st2) by auto using reachable_valid.
+        destruct (Hrefines_transition st1 st2 st1') as [st2' [Hvalid_st2' [Hstep2 Hmatch_st']]];
           try assumption; expect 1.
         exists st2'. split.
         * eapply reachable_chain.
           -- exact Hreachable_st2.
-          -- apply t_step. exact Hstep2.
-        * exact Hconsistent_st'.
+          -- apply t_step. eauto.
+        * exact Hmatch_st'.
   Qed.
 
-  Theorem transfer_safety b1 b2 :
-    refines_initial b1 b2 ->
-    refines_transition b1 b2 ->
-    refines_property b1 b2 ->
+  Theorem transfer_safety b1 b2 m :
+    refines_initial b1 b2 m ->
+    refines_transition b1 b2 m ->
+    refines_property b1 b2 m ->
     safe_model b2 -> safe_model b1.
   Proof.
     intros Hinitial Htransition Hproperty Hsafe2 st1 Hreachable1.
-    destruct (transfer_reachability b1 b2 Hinitial Htransition st1 Hreachable1) as [st2 [Hreachable2 Hconsistent]].
+    destruct (transfer_reachability b1 b2 m Hinitial Htransition st1 Hreachable1) as [st2 [Hreachable2 Hconsistent]].
     apply (Hproperty st1 st2 Hconsistent).
     - apply reachable_valid. exact Hreachable1.
     - apply reachable_valid. exact Hreachable2.
     - apply Hsafe2. exact Hreachable2.
   Qed.
 
-  Theorem certificate_check_sound orig cert :
+  Theorem certificate_check_sound orig cert m :
     SMTLib.unsatisfiable (query_init_state_bad cert) ->
     SMTLib.unsatisfiable (query_inductive_violation cert) ->
-    SMTLib.unsatisfiable (query_refines_reset orig cert) ->
-    SMTLib.unsatisfiable (query_refines_transition orig cert) ->
-    SMTLib.unsatisfiable (query_refines_property orig cert) ->
+    SMTLib.unsatisfiable (query_refines_reset orig cert m) ->
+    SMTLib.unsatisfiable (query_refines_transition orig cert m) ->
+    SMTLib.unsatisfiable (query_refines_property orig cert m) ->
     safe_model orig.
   Proof.
     intros.
-    apply (transfer_safety orig cert).
+    apply (transfer_safety orig cert m).
     - now apply query_refines_reset_correct.
     - now apply query_refines_transition_correct.
     - now apply query_refines_property_correct.
