@@ -175,8 +175,7 @@ Section transfer.
     | @ABtor2.RedOr _ n e => SMTLib.bool_to_bv
         (SMTLib.Term_Not (SMTLib.Term_Eq (transfer_expr e) (SMTLib.Term_BVLit _ (BV.zeros n))))
     | @ABtor2.UnsignedExtend _ m w e =>
-        rew [fun n => SMTLib.term (transfer_sort (Btor2.Sort.BitVec n))] (Pos.add_comm m w) in
-        SMTLib.Term_BVConcat (transfer_expr e) (SMTLib.Term_BVLit _ (BV.zeros (Npos w)))
+        SMTLib.Term_BVConcat (SMTLib.Term_BVLit _ (BV.zeros (Npos w))) (transfer_expr e)
     end.
   
   Definition transfer_combinational {env} (var : ABtor2.operatorVar) : SMTLib.term SMTLib.Sort_Bool :=
@@ -343,11 +342,6 @@ Section query_specs.
       rewrite IH; clear IH
       end.
     all: try reflexivity.
-    - (* Zero-extension *)
-      rewrite SMTLib.interp_term_cast_width. cbn.
-      rewrite IHe.
-      rewrite BV.bv_zextn_as_zeros.
-      reflexivity.
     - rewrite BV.red_and_as_eq. reflexivity.
     - rewrite BV.red_or_as_neq. reflexivity.
     - (* iff *)

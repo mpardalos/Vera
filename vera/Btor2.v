@@ -220,7 +220,7 @@ Module Abstract.
 
   Fixpoint eval {env : environment} {s} (st : State.t) (e : expr s) : Sort.interp s := 
     match e in expr t return Sort.interp t with
-    | UnsignedExtend w e => BV.bv_zextn (Npos w) (eval st e)
+    | UnsignedExtend w e => BV.bv_concat (BV.zeros w) (eval st e)
     | Slice hi lo _ e => BV.bv_extr lo (Npos (N.succ_pos (hi - lo))) (eval st e)
     | Neg e => BV.bv_neg (eval st e)
     | Not e => BV.bv_not (eval st e)
