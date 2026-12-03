@@ -78,8 +78,9 @@ Module Type BITVECTOR.
 
  (* Parameter bv_extr   : forall (n i j : N) {H0: n >= j} {H1: j >= i}, bitvector n -> bitvector (j - i). *)
 
-  Parameter bv_zextn  : forall (n i: N), bitvector n -> bitvector (i + n).
-  Parameter bv_sextn  : forall (n i: N), bitvector n -> bitvector (i + n).
+  (* REMOVED IN VERA: Implementation is wrong *)
+  (* Parameter bv_zextn  : forall (n i: N), bitvector n -> bitvector (i + n).
+   * Parameter bv_sextn  : forall (n i: N), bitvector n -> bitvector (i + n). *)
  (* Parameter bv_extr   : forall n i j : N, bitvector n -> n >= j -> j >= i -> bitvector (j - i). *)
 
   (* Specification *)
@@ -146,8 +147,9 @@ Parameter bv_shr     : bitvector -> bitvector -> bitvector.
 
 (*Parameter bv_extr    : forall (n i j: N) {H0: n >= j} {H1: j >= i}, bitvector -> bitvector.*)
 
-Parameter bv_zextn   : forall (n i: N), bitvector -> bitvector.
-Parameter bv_sextn   : forall (n i: N), bitvector -> bitvector.
+(* REMOVED IN VERA: Implementation is wrong *)
+(* Parameter bv_zextn   : forall (n i: N), bitvector -> bitvector.
+ * Parameter bv_sextn   : forall (n i: N), bitvector -> bitvector. *)
 
 (* All the operations are size-preserving *)
 
@@ -173,10 +175,11 @@ Axiom bv_extr_size   : forall n (i j: N) a (H0: n >= j) (H1: j >= i),
   size a = n -> size (@bv_extr n i j H0 H1 a) = (j - i).
 *)
 
-Axiom bv_zextn_size  : forall (n i: N) a,
-  size a = n -> size (@bv_zextn n i a) = (i + n).
-Axiom bv_sextn_size  : forall (n i: N) a,
-  size a = n -> size (@bv_sextn n i a) = (i + n).
+(* REMOVED IN VERA: Implementation is wrong *)
+(* Axiom bv_zextn_size  : forall (n i: N) a,
+ *   size a = n -> size (@bv_zextn n i a) = (i + n).
+ * Axiom bv_sextn_size  : forall (n i: N) a,
+ *   size a = n -> size (@bv_sextn n i a) = (i + n). *)
 
 (* Specification *)
 Axiom bv_eq_reflect  : forall a b, bv_eq a b = true <-> a = b.
@@ -279,11 +282,11 @@ Module RAW2BITVECTOR (M:RAWBITVECTOR) <: BITVECTOR.
     @MkBitvector (j - i) (@M.bv_extr n i j H0 H1 bv1) (@M.bv_extr_size n i j bv1 H0 H1 (wf bv1)).
 *)
 
-  Definition bv_zextn n (i: N)  (bv1: bitvector n) : bitvector (i + n) :=
-    @MkBitvector (i + n) (@M.bv_zextn n i bv1) (@M.bv_zextn_size n i bv1 (wf bv1)).
-
-  Definition bv_sextn n (i: N)  (bv1: bitvector n) : bitvector (i + n) :=
-    @MkBitvector (i + n) (@M.bv_sextn n i bv1) (@M.bv_sextn_size n i bv1 (wf bv1)).
+(* REMOVED IN VERA: Implementation is wrong *)
+  (* Definition bv_zextn n (i: N)  (bv1: bitvector n) : bitvector (i + n) :=
+   *   @MkBitvector (i + n) (@M.bv_zextn n i bv1) (@M.bv_zextn_size n i bv1 (wf bv1)).
+   * Definition bv_sextn n (i: N)  (bv1: bitvector n) : bitvector (i + n) :=
+   *   @MkBitvector (i + n) (@M.bv_sextn n i bv1) (@M.bv_sextn_size n i bv1 (wf bv1)). *)
 
   Definition bv_shl n (bv1 bv2:bitvector n) : bitvector n :=
     @MkBitvector n (M.bv_shl bv1 bv2) (M.bv_shl_size (wf bv1) (wf bv2)).
@@ -2360,43 +2363,45 @@ Qed.
      intros. apply length_extend.
   Qed.
 
-  (** bit-vector extension *)
-  Definition bv_zextn (n i: N) (a: bitvector): bitvector :=
-    zextend a (nat_of_N i).
-
-  Definition bv_sextn (n i: N) (a: bitvector): bitvector :=
-    sextend a (nat_of_N i).
+(* REMOVED IN VERA: Implementation is wrong *)
+  (* (\** bit-vector extension *\)
+   * Definition bv_zextn (n i: N) (a: bitvector): bitvector :=
+   *   zextend a (nat_of_N i).
+   * Definition bv_sextn (n i: N) (a: bitvector): bitvector :=
+   *   sextend a (nat_of_N i). *)
 
   Lemma plus_distr: forall i j: N, N.to_nat (j + i) = ((N.to_nat j) + (N.to_nat i))%nat.
   Proof. intros i j; case i; case j in *; try intros; lia. Qed.
 
-  Lemma bv_zextn_size: forall n (i: N) a,
-                      size a = n -> size (@bv_zextn n i a) = (i + n)%N.
-  Proof.
-    intros. unfold bv_zextn, zextend, size in *.
-    rewrite <- N2Nat.id. apply f_equal.
-    specialize (@length_extend a (nat_of_N i) false). intros.
-    rewrite H0. rewrite plus_distr. rewrite Nat.add_comm.
-    apply f_equal.
-    apply (f_equal (N.to_nat)) in H.
-    now rewrite Nat2N.id in H.
-  Qed.
+(* REMOVED IN VERA: Implementation is wrong *)
+  (* Lemma bv_zextn_size: forall n (i: N) a,
+   *                     size a = n -> size (@bv_zextn n i a) = (i + n)%N.
+   * Proof.
+   *   intros. unfold bv_zextn, zextend, size in *.
+   *   rewrite <- N2Nat.id. apply f_equal.
+   *   specialize (@length_extend a (nat_of_N i) false). intros.
+   *   rewrite H0. rewrite plus_distr. rewrite Nat.add_comm.
+   *   apply f_equal.
+   *   apply (f_equal (N.to_nat)) in H.
+   *   now rewrite Nat2N.id in H.
+   * Qed. *)
 
-  Lemma bv_sextn_size: forall n (i: N) a,
-                      size a = n -> size (@bv_sextn n i a) = (i + n)%N.
-  Proof.
-    intros. unfold bv_sextn, sextend, size in *.
-    rewrite <- N2Nat.id. apply f_equal.
-    case_eq a.
-    intros. rewrite length_mk_list_false.
-    rewrite H0 in H. simpl in H. rewrite <- H.
-    lia.
-    intros.
-    specialize (@length_extend a (nat_of_N i) b). intros.
-    subst. rewrite plus_distr. rewrite Nat.add_comm.
-    rewrite Nat2N.id.
-    now rewrite <- H1.
-  Qed.
+(* REMOVED IN VERA: Implementation is wrong *)
+  (* Lemma bv_sextn_size: forall n (i: N) a,
+   *                     size a = n -> size (@bv_sextn n i a) = (i + n)%N.
+   * Proof.
+   *   intros. unfold bv_sextn, sextend, size in *.
+   *   rewrite <- N2Nat.id. apply f_equal.
+   *   case_eq a.
+   *   intros. rewrite length_mk_list_false.
+   *   rewrite H0 in H. simpl in H. rewrite <- H.
+   *   lia.
+   *   intros.
+   *   specialize (@length_extend a (nat_of_N i) b). intros.
+   *   subst. rewrite plus_distr. rewrite Nat.add_comm.
+   *   rewrite Nat2N.id.
+   *   now rewrite <- H1.
+   * Qed. *)
 
   (** shift left *)
 

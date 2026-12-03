@@ -558,28 +558,6 @@ Module BV.
 
   Import Program.
 
-  Lemma zextn_as_concat_bits from w (bv : bitvector from) :
-    bits (bv_zextn w bv) = bits (bv_concat bv (zeros w)).
-  Proof.
-    destruct bv as [bv wf]. simpl.
-    unfold RAWBITVECTOR_LIST.bv_zextn,
-      RAWBITVECTOR_LIST.zextend,
-      RAWBITVECTOR_LIST.zeros,
-      RAWBITVECTOR_LIST.bv_concat.
-    induction (N.to_nat w); crush.
-  Qed.
-
-  Lemma bv_zextn_as_zeros (n w : positive) (bv : bitvector (Npos n)) :
-    bv_zextn (Npos w) bv =
-    rew [fun width => bitvector (Npos width)] (Pos.add_comm n w) in bv_concat bv (zeros (Npos w)).
-  Proof.
-    apply of_bits_equal. rewrite zextn_as_concat_bits.
-    generalize (Pos.add_comm n w).
-    change (Npos w + Npos n)%N with (Npos (w + n)).
-    generalize (w + n)%positive.
-    intros width <-. reflexivity.
-  Qed.
-
   #[program]
   Definition shl {n} (bv : bitvector n) (shamt : N) : bitvector n :=
     {| bv := RawBV.shl (bits bv) (N.to_nat shamt) |}.
