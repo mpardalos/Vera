@@ -62,7 +62,10 @@ let check model checker solver dir =
             Printf.fprintf timings "%s\t%.6f\n%!" name (Unix.gettimeofday () -. start))
       in
       let status = timed "model-check" (fun () ->
-          run checker [model; cex; cert] (file "checker.stdout") (file "checker.stderr")) in
+          let quote = Filename.quote in
+          Unix.system (Printf.sprintf "( %s %s %s %s ) </dev/null >%s 2>%s"
+            checker (quote model) (quote cex) (quote cert)
+            (quote (file "checker.stdout")) (quote (file "checker.stderr")))) in
       match status with
       | Unix.WEXITED 10 ->
           record (file "checker.result") "unsafe";

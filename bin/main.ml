@@ -201,7 +201,7 @@ let btor_check_cmd =
   @@
   let+ model = Arg.(required & pos 0 (some file) None & info [] ~docv:"MODEL")
   and+ checker = Arg.(required & opt (some string) None & info ["model-checker"]
-      ~docv:"PROGRAM" ~doc:"Executable using the rIC3 witness and exit-code convention.")
+      ~docv:"COMMAND" ~doc:"Model checker and optional arguments, e.g. rIC3 --engine ic3.")
   and+ solver = Arg.(required & opt (some (enum ["z3", `Z3; "cvc5", `Cvc5; "bitwuzla", `Bitwuzla]))
       None & info ["solver"] ~docv:"SOLVER" ~doc:"SMT solver for certificate obligations.")
   and+ out = Arg.(value & opt (some string) None & info ["output-dir"]

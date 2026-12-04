@@ -132,11 +132,11 @@ an SMT solver (`z3`, `cvc5`, or `bitwuzla`), and a fresh output directory.
 
 ```bash
 _build/default/bin/main.exe btor-check samples/btor/cerbtora_example/model.btor2 \
-  --model-checker rIC3 --solver z3 --output-dir /tmp/vera-example
+  --model-checker 'rIC3 --engine ic3' --solver z3 --output-dir /tmp/vera-example
 ```
 
-Vera invokes the checker as `PROGRAM MODEL COUNTEREXAMPLE CERTIFICATE`.
-An rIC3-compatible wrapper can select another engine or add checker arguments.
+Vera runs the `--model-checker` command through `/bin/sh`, appending the model,
+counterexample, and certificate paths as three arguments in that order.
 Exit 10 must produce a counterexample, exit 20 must produce a BTOR2 safety
 certificate, and exit 0 with stdout `unknown` reports an inconclusive run.
 
