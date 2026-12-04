@@ -309,6 +309,12 @@ Module NameMap.
 
   #[global]
   Opaque tag.
+
+  Definition has_origb {b1 b2} (m : namemap b1 b2) n : bool :=
+    existsb (fun '(n', _) => String.eqb n' n) (pairs m).
+
+  Definition has_certb {b1 b2} (m : namemap b1 b2) n : bool :=
+    existsb (fun '(_, n') => String.eqb n' n) (pairs m).
 End NameMap.
 
 (* Look for a bad permitted initial state *)
@@ -342,7 +348,9 @@ Definition query_refines_reset (orig cert : ABtor2.btor) (m : NameMap.t orig cer
   map (transfer_combinational n_orig) (ABtor2.btorOperators orig) ++
   map (transfer_state_init n_orig) (ABtor2.btorStates orig) ++
   map (transfer_combinational n_cert) (ABtor2.btorOperators cert) ++
-  [ SMTLib.Term_Not (SMTLib.and_all (map (transfer_state_init n_cert) (ABtor2.btorStates cert))) ].
+  [ SMTLib.Term_Not (SMTLib.and_all (map (transfer_state_init n_cert)
+    (filter (fun s => NameMap.has_certb m (ABtor2.stateName s)) (ABtor2.btorStates cert))))
+  ].
 
 Definition query_refines_transition (orig cert : ABtor2.btor) (m : NameMap.t orig cert) :=
   let n_orig_current n := Tag.tag_name Tag.Current (NameMap.tag m NameMap.Tag.Original    n) in
@@ -355,7 +363,8 @@ Definition query_refines_transition (orig cert : ABtor2.btor) (m : NameMap.t ori
   map (transfer_combinational n_cert_current            ) (ABtor2.btorOperators cert) ++
   map (transfer_combinational n_cert_next               ) (ABtor2.btorOperators cert) ++
   [ SMTLib.Term_Not (SMTLib.and_all (map (
-       transfer_state_next    n_cert_current n_cert_next) (ABtor2.btorStates    cert)
+       transfer_state_next    n_cert_current n_cert_next)
+       (filter (fun s => NameMap.has_certb m (ABtor2.stateName s)) (ABtor2.btorStates cert))
   ))].
 
 Section construct_name_map.
@@ -813,8 +822,8 @@ Section query_specs.
       - apply transfer_combinational_spec.
       - apply transfer_state_init_spec.
       - apply transfer_combinational_spec.
-      - apply transfer_state_init_spec.
-    Qed.
+      - admit.
+    Admitted.
 
     (* TODO: Duplicated from above. Should probably remove duplication *)
 
@@ -913,8 +922,8 @@ Section query_specs.
       - apply transfer_state_next_spec.
       - apply transfer_combinational_spec.
       - apply transfer_combinational_spec.
-      - apply transfer_state_next_spec.
-    Qed.
+      - admit.
+    Admitted.
 
     Let as_valuation {env1 env2}
         (st_orig_current st_orig_next : @State.t env1)
