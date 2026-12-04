@@ -771,6 +771,10 @@ Module MySet(Import S : UsualWSetsWithDisjoint).
         fsetdec.
   Qed.
 
+  Lemma of_list_app {l1 l2} :
+    Equal (of_list (l1 ++ l2)) (union (of_list l1) (of_list l2)).
+  Proof. intro x. now rewrite union_spec, !In_of_list, in_app_iff. Qed.
+
   Lemma subset_of_list {l1 l2} :
     list_subset l1 l2 ->
     Subset (of_list l1) (of_list l2).
@@ -806,7 +810,17 @@ Module MySet(Import S : UsualWSetsWithDisjoint).
   Lemma subset_singleton_iff x s : Subset (singleton x) s <-> In x s.
   Proof. split; fsetdec. Qed.
 
+  Ltac setify_lists :=
+    rewrite <- ?In_of_list in *;
+    repeat match goal with
+    | H : context[of_list (map ?f (?x :: ?xs))] |- _ =>
+      change (map f (x :: xs)) with (f x :: map f xs) in H
+    | H : @Common.disjoint E.t _ _ |- _ => apply disjoint_of_list in H
+    end;
+    rewrite ?of_list_cons in *; rewrite ?of_list_app in *.
+
   Ltac setdec :=
+    setify_lists;
     unfold Disjoint in *;
     (* setdec can't handle Subset under binders, so we simplify some special cases.
        (Mostly used for the (~ Subset _ _) case)
