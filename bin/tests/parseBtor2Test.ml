@@ -83,7 +83,8 @@ let () =
     "sext 1 10 0", 8, l;
     "slice 3 10 6 3", 4, Slice (z 6, z 3, l);
     "concat 4 10 11", 16, Concat (l, r);
-    "ite 1 12 10 11", 8, ITE (a, l, r)
+    "ite 1 12 10 11", 8, ITE (a, l, r);
+    "ite 1 -12 -10 11", 8, ITE (Not a, Not l, r)
   ] in
   List.iter (fun (text, width, expected) ->
     let model = Parser.parse_string (prefix ^ "20 " ^ text) in
@@ -107,7 +108,8 @@ let () =
   let prefix = "1 sort bitvec 8\n2 sort bitvec 1\n3 input 1\n4 state 1\n    5 zero 1\n6 input 2\n" in
   let invalid = [
     "0 bad 6"; "6 bad 6"; "2 bad 6"; "-1 bad 6";
-    "7 bad 0"; "7 bad -6"; "7 bad 8"; "7 bad 1"; "7 bad 3";
+    "7 bad 0"; "7 bad -0"; "7 bad --6"; "7 bad -8"; "7 bad 8"; "7 bad 1"; "7 bad 3";
+    "7 init 1 -4 5"; "7 next 1 -4 5";
     "7 add 99 3 5"; "7 add 3 3 5"; "7 add 2 3 5";
     "7 add 1 3 6"; "7 add 1 3"; "7 add 1 3 5 a b";
     "7 neg 2 3"; "7 neg 1"; "7 neg 1 3 5 6";
@@ -123,6 +125,10 @@ let () =
     "7 constraint 6"; "7 fair 6"; "7 justice 1 6"; "7 output 3";
     "7 mystery 1 3"; "7"; "7 bad 0x6"
   ] in
+  let signed = Parser.parse_string (prefix ^ "7 init 1 4 -5\n8 next 1 4 -3\n9 bad -6") in
+  assert (signed = Parser.parse_string prefix @
+    [StateInit (z 8, "i4", Not (reference 5)); StateNext (z 8, "i4", Not (reference 3));
+     Bad (Not (reference 6))]);
   List.iter (fun text ->
     match Parser.parse_string (prefix ^ text) with
     | _ -> failwith ("Accepted malformed input: " ^ text)
