@@ -72,7 +72,7 @@ End Sort.
 
 Import Sort (BitVec(* , Array *)).
 
-Definition name := string.
+Notation name := string.
 
 Module NameSet := StrSet.
 
@@ -192,7 +192,7 @@ Module Abstract.
   Definition operator_reads {env} (op : @operatorVar env) := expr_reads (operatorExpr op).
 
   Definition input_state_names {env} (inputs : list name) (states : list (@stateVar env)) :=
-    fold_right StrSet.add StrSet.empty (inputs ++ map stateName states).
+    StrSet.of_list (inputs ++ map stateName states).
 
   Inductive operators_sorted {env} : StrSet.t -> list (@operatorVar env) -> Prop :=
   | operators_sorted_nil vars : operators_sorted vars []
@@ -243,6 +243,21 @@ Module Abstract.
 
     Definition get {env s} (st : t) (r : Ref.t s) :=
       st s r.
+
+    Lemma set_ref_same {env s} (r : Ref.t s) val (st : t) :
+      set_ref r val st s r = val.
+    Proof.
+      unfold set_ref. destruct (Sort.eq_dec s s) as [E|]; [|contradiction].
+      replace E with (eq_refl : s = s) by apply proof_irrelevance.
+      now rewrite String.eqb_refl.
+    Qed.
+
+    Lemma set_ref_other {env s s'} (r : Ref.t s) (r' : Ref.t s') val (st : t) :
+      Ref.refName r <> Ref.refName r' -> set_ref r val st s' r' = st s' r'.
+    Proof.
+      intro Hneq. unfold set_ref. destruct (Sort.eq_dec s s'); [|reflexivity].
+      now rewrite (proj2 (String.eqb_neq _ _) Hneq).
+    Qed.
 
     Definition empty_default {env} : t := fun s r =>
       match s with
@@ -312,6 +327,18 @@ Module Abstract.
     | Constant bv => bv
     | ExprRef r => State.get st r
     end.
+
+  Lemma eval_agree_on_reads {env s} (e : expr s) (st st' : State.t) :
+    (forall s' (r : Ref.t s'), StrSet.In (Ref.refName r) (expr_reads e) -> st s' r = st' s' r) ->
+    eval st e = eval st' e.
+  Proof.
+    induction e; intro Hagree; try destruct s; cbn [expr_reads eval] in *.
+    all: repeat match goal with
+         | IH : _ -> eval _ ?a = eval _ ?a |- _ =>
+           rewrite IH by (intros; eauto using StrSet.union_2, StrSet.union_3)
+         end; try reflexivity.
+    apply Hagree. now apply StrSet.singleton_2.
+  Qed.
 
   Section relational.
     Definition has_operator { env } (st : State.t) (var : operatorVar) : Prop :=
@@ -390,6 +417,57 @@ Module Abstract.
 
     Definition next_state (b : btor) (inputs : value_list) : State.t -> State.t :=
       run_state_nexts (btorStates b) ∘ run_operators (btorOperators b) ∘ set_inputs inputs.
+
+    Lemma run_operator_preserves {env} op st s r : 
+      operatorName op <> Ref.refName r ->
+      run_operator op st s r = st s r.
+    Proof. intros. apply State.set_ref_other. assumption. Qed.
+
+    Lemma run_operator_sets {env} op st : 
+      run_operator op st _ (operatorRef op) = eval st (operatorExpr op).
+    Proof. apply State.set_ref_same. Qed.
+
+    Lemma run_operators_preserves {env} ops (st : State.t) s (r : Ref.t s) :
+      ~ In (Ref.refName r) (map operatorName ops) ->
+      run_operators ops st s r = st s r.
+    Proof.
+      revert st. induction ops as [|op ops IH]; intros st Hfresh; [reflexivity|].
+      change (run_operators ops (run_operator op st) s r = st s r).
+      rewrite IH by (intro Hin; apply Hfresh; now right).
+      apply run_operator_preserves. StrSet.setdec.
+    Qed.
+
+    Lemma run_operators_sorted {env} inputs ops (st : State.t) :
+      operators_sorted inputs ops ->
+      NoDup (map operatorName ops) ->
+      StrSet.Disjoint inputs (StrSet.of_list (map operatorName ops)) ->
+      Forall (has_operator (run_operators ops st)) ops.
+    Proof.
+      intros Hsorted. revert st.
+      induction Hsorted as [inputs|inputs op ops Hreads Hsorted IH]; intros st Hunique Hfresh.
+      - constructor.
+      - inversion Hunique as [|? ? Hnew Htail]; subst.
+        change (Forall (has_operator (run_operators ops (run_operator op st))) (op :: ops)).
+        constructor.
+        + unfold has_operator.
+          rewrite run_operators_preserves by assumption.
+          rewrite run_operator_sets.
+          apply eval_agree_on_reads.
+          intros.
+          rewrite run_operators_preserves by StrSet.setdec.
+          symmetry.
+          apply run_operator_preserves. simpl. StrSet.setdec.
+        + apply IH; [assumption|]. StrSet.setdec.
+    Qed.
+
+    Lemma run_operators_valid b st : is_valid b (run_operators (btorOperators b) st).
+    Proof.
+      pose proof (btorNoDupNames b) as Hnames. disjoint_saturate.
+      eapply run_operators_sorted.
+      - apply btorOperatorsSorted.
+      - assumption.
+      - unfold input_state_names. StrSet.setdec.
+    Qed.
   End executable.
 
   (* TODO: Is reset allowed to read from inputs? Or does it have to be constant?
@@ -618,10 +696,10 @@ Module Raw.
       | [] => inl "Empty constant in Raw Btor"%string
       | b :: bs => ret (_; Abstract.Constant (BV.of_bits (b :: bs)))
       end
-    | ExprRef name =>
-      match env name as found return env name = found -> result {s & @Abstract.expr env s} with
-      | Some s => fun wf => ret (s; Abstract.ExprRef (Ref.Mk env s name wf))
-      | None => fun _ => inl ("Undefined BTOR reference: " ++ name)%string
+    | ExprRef n =>
+      match env n as found return env n = found -> result {s & @Abstract.expr env s} with
+      | Some s => fun wf => ret (s; Abstract.ExprRef (Ref.Mk env s n wf))
+      | None => fun _ => inl ("Undefined BTOR reference: " ++ n)%string
       end eq_refl
   }.
 

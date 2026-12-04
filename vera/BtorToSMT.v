@@ -239,18 +239,20 @@ Module NameMap.
     Opaque tag_name split_tag_name.
   End Tag.
 
-  Record namemap {env1 env2} := {
+  Record namemap {b1 b2} := {
     pairs : list (Btor2.name * Btor2.name);
-    env_wf : forall n1 n2, In (n1, n2) pairs -> {s | env1 n1 = Some s /\ env2 n2 = Some s};
+    env_wf : forall n1 n2, In (n1, n2) pairs -> {s | ABtor2.btorEnv b1 n1 = Some s /\ ABtor2.btorEnv b2 n2 = Some s};
     unique_orig : forall n1 n1' n2, In (n1, n2) pairs -> In (n1', n2) pairs -> n1' = n1;
     unique_cert : forall n1 n2 n2', In (n1, n2) pairs -> In (n1, n2') pairs -> n2' = n2;
+    no_operators_left : forall n1 n2, In (n1, n2) pairs -> ~ In n1 (map ABtor2.operatorName (ABtor2.btorOperators b1));
+    no_operators_right : forall n1 n2, In (n1, n2) pairs -> ~ In n2 (map ABtor2.operatorName (ABtor2.btorOperators b2))
   }.
 
   Arguments namemap : clear implicits.
 
   Definition t := namemap.
 
-  Definition tag {env1 env2} (m : namemap env1 env2) (s : Tag.t) (n : Btor2.name) : Btor2.name :=
+  Definition tag {b1 b2} (m : namemap b1 b2) (s : Tag.t) (n : Btor2.name) : Btor2.name :=
     match s with
     | Tag.Original => Tag.tag_name Tag.Original n
     | Tag.Certificate =>
@@ -260,11 +262,11 @@ Module NameMap.
       end
     end.
 
-  Lemma split_tag_orig {env1 env2} (m : namemap env1 env2) n :
+  Lemma split_tag_orig {b1 b2} (m : namemap b1 b2) n :
     Tag.split_name (tag m Tag.Original n) = Some (Tag.Original, n).
   Proof. apply Tag.split_tag_name. Qed.
 
-  Lemma split_tag_cert {env1 env2} (m : namemap env1 env2) cert :
+  Lemma split_tag_cert {b1 b2} (m : namemap b1 b2) cert :
     let decoded := Tag.split_name (tag m Tag.Certificate cert) in
     decoded = Some (Tag.Certificate, cert) \/
     exists orig, In (orig, cert) (pairs m) /\ decoded = Some (Tag.Original, orig).
@@ -277,7 +279,7 @@ Module NameMap.
     - now left.
   Qed.
 
-  Lemma name_in_congruent {env1 env2} n1 n2 (m : namemap env1 env2) :
+  Lemma name_in_congruent {b1 b2} n1 n2 (m : namemap b1 b2) :
     In (n1, n2) (pairs m) -> tag m Tag.Original n1 = tag m Tag.Certificate n2.
   Proof.
     intros Hin. unfold tag.
@@ -288,7 +290,7 @@ Module NameMap.
     f_equal. eapply (unique_orig m). all: eassumption.
   Qed.
 
-  Lemma name_not_in_congruent {env1 env2} n1 n2 (m : namemap env1 env2) :
+  Lemma name_not_in_congruent {b1 b2} n1 n2 (m : namemap b1 b2) :
     ~ In (n1, n2) (pairs m) -> tag m Tag.Original n1 <> tag m Tag.Certificate n2.
   Proof.
     intros Habsent Heq. apply Habsent. unfold tag in Heq.
@@ -300,8 +302,8 @@ Module NameMap.
 
   Import CommonNotations.
 
-  Definition refs_of_names {env1 env2} (m : namemap env1 env2) n1 n2 (common : In (n1, n2) (pairs m))
-    : {s & (@Btor2.Ref.t env1 s * @Btor2.Ref.t env2 s)} :=
+  Definition refs_of_names {b1 b2} (m : namemap b1 b2) n1 n2 (common : In (n1, n2) (pairs m))
+    : {s & (@Btor2.Ref.t (ABtor2.btorEnv b1) s * @Btor2.Ref.t (ABtor2.btorEnv b2) s)} :=
     let '({! s | conj Henv1 Henv2 }) := env_wf m n1 n2 common in
     (s; (Btor2.Ref.Mk _ _ n1 Henv1, Btor2.Ref.Mk _ _ n2 Henv2)).
 
@@ -326,7 +328,7 @@ Definition query_inductive_violation (b : ABtor2.btor) : SMTLib.query :=
   transfer_props_hold n_current (ABtor2.btorProperties b) ++
   transfer_props_violated n_next (ABtor2.btorProperties b).
 
-Definition query_refines_property (orig cert : ABtor2.btor) (m : NameMap.t (ABtor2.btorEnv orig) (ABtor2.btorEnv cert)) :=
+Definition query_refines_property (orig cert : ABtor2.btor) (m : NameMap.t orig cert) :=
   let n_orig := NameMap.tag m NameMap.Tag.Original    in
   let n_cert := NameMap.tag m NameMap.Tag.Certificate in
   map (transfer_combinational n_orig) (ABtor2.btorOperators orig) ++ 
@@ -334,7 +336,7 @@ Definition query_refines_property (orig cert : ABtor2.btor) (m : NameMap.t (ABto
   transfer_props_hold n_cert (ABtor2.btorProperties cert) ++
   transfer_props_violated n_orig (ABtor2.btorProperties orig).
 
-Definition query_refines_reset (orig cert : ABtor2.btor) (m : NameMap.t (ABtor2.btorEnv orig) (ABtor2.btorEnv cert)) :=
+Definition query_refines_reset (orig cert : ABtor2.btor) (m : NameMap.t orig cert) :=
   let n_orig := NameMap.tag m NameMap.Tag.Original    in
   let n_cert := NameMap.tag m NameMap.Tag.Certificate in
   map (transfer_combinational n_orig) (ABtor2.btorOperators orig) ++
@@ -342,7 +344,7 @@ Definition query_refines_reset (orig cert : ABtor2.btor) (m : NameMap.t (ABtor2.
   map (transfer_combinational n_cert) (ABtor2.btorOperators cert) ++
   [ SMTLib.Term_Not (SMTLib.and_all (map (transfer_state_init n_cert) (ABtor2.btorStates cert))) ].
 
-Definition query_refines_transition (orig cert : ABtor2.btor) (m : NameMap.t (ABtor2.btorEnv orig) (ABtor2.btorEnv cert)) :=
+Definition query_refines_transition (orig cert : ABtor2.btor) (m : NameMap.t orig cert) :=
   let n_orig_current n := Tag.tag_name Tag.Current (NameMap.tag m NameMap.Tag.Original    n) in
   let n_orig_next n    := Tag.tag_name Tag.Next    (NameMap.tag m NameMap.Tag.Original    n) in
   let n_cert_current n := Tag.tag_name Tag.Current (NameMap.tag m NameMap.Tag.Certificate n) in
@@ -357,13 +359,15 @@ Definition query_refines_transition (orig cert : ABtor2.btor) (m : NameMap.t (AB
   ))].
 
 #[program]
-Definition construct_name_map (orig cert : ABtor2.btor) : NameMap.t (ABtor2.btorEnv orig) (ABtor2.btorEnv cert) :=
+Definition construct_name_map (orig cert : ABtor2.btor) : NameMap.t orig cert :=
   {| NameMap.pairs :=
     List.combine (ABtor2.btorInputs orig) (ABtor2.btorInputs cert) ++
     List.combine (map ABtor2.stateName (ABtor2.btorStates orig))
                  (map ABtor2.stateName (ABtor2.btorStates cert))
   |}.
 (* TODO: These should follow from NoDup properties in abstract btor *)
+Next Obligation. Admitted.
+Next Obligation. Admitted.
 Next Obligation. Admitted.
 Next Obligation. Admitted.
 Next Obligation. Admitted.
@@ -660,7 +664,7 @@ Section query_specs.
     Qed.
   End inductive.
 
-  Definition states_match_on {env1 env2} (m : NameMap.t env1 env2) (st1 : @State.t env1) (st2 : @State.t env2) :=
+  Definition states_match_on {b1 b2} (m : NameMap.t b1 b2) (st1 : @State.t (ABtor2.btorEnv b1)) (st2 : @State.t (ABtor2.btorEnv b2)) :=
     forall n1 n2 (common : In (n1, n2) (NameMap.pairs m)),
       let '(s; (r1, r2)) := NameMap.refs_of_names m n1 n2 common in
       st1 s r1 = st2 s r2.
@@ -702,8 +706,8 @@ Section query_specs.
       | SMTLib.Sort_Bool => false
       end.
 
-    Let as_valuation_correct_orig {env_orig env_cert} (m : NameMap.t env_orig env_cert)
-        (st_orig : @State.t env_orig) (st_cert : @State.t env_cert) :
+    Let as_valuation_correct_orig {orig cert} (m : NameMap.t orig cert)
+        (st_orig : @State.t (btorEnv orig)) (st_cert : @State.t (btorEnv cert)) :
       state_of_valuation (NameMap.tag m NameMap.Tag.Original) (as_valuation st_orig st_cert) = st_orig.
     Proof.
       apply functional_extensionality_dep. intros [w].
@@ -714,8 +718,8 @@ Section query_specs.
       reflexivity.
     Qed.
 
-    Let as_valuation_correct_cert {env_orig env_cert} (m : NameMap.t env_orig env_cert)
-        (st_orig : @State.t env_orig) (st_cert : @State.t env_cert) :
+    Let as_valuation_correct_cert {b1 b2} (m : NameMap.t b1 b2)
+        (st_orig : @State.t (btorEnv b1)) (st_cert : @State.t (btorEnv b2)) :
       states_match_on m st_orig st_cert ->
       state_of_valuation (NameMap.tag m NameMap.Tag.Certificate) (as_valuation st_orig st_cert) = st_cert.
     Proof.
@@ -793,8 +797,8 @@ Section query_specs.
       | SMTLib.Sort_Bool => false
       end.
 
-    Let as_valuation_correct_orig {env_orig env_cert} (m : NameMap.t env_orig env_cert)
-        (st_orig : @State.t env_orig) (st_cert : @State.t env_cert) :
+    Let as_valuation_correct_orig {orig cert} (m : NameMap.t orig cert)
+        (st_orig : @State.t (btorEnv orig)) (st_cert : @State.t (btorEnv cert)) :
       state_of_valuation (NameMap.tag m NameMap.Tag.Original) (as_valuation st_orig st_cert) = st_orig.
     Proof.
       apply functional_extensionality_dep. intros [w].
@@ -805,8 +809,8 @@ Section query_specs.
       reflexivity.
     Qed.
 
-    Let as_valuation_correct_cert {env_orig env_cert} (m : NameMap.t env_orig env_cert)
-        (st_orig : @State.t env_orig) (st_cert : @State.t env_cert) :
+    Let as_valuation_correct_cert {b1 b2} (m : NameMap.t b1 b2)
+        (st_orig : @State.t (btorEnv b1)) (st_cert : @State.t (btorEnv b2)) :
       states_match_on m st_orig st_cert ->
       state_of_valuation (NameMap.tag m NameMap.Tag.Certificate) (as_valuation st_orig st_cert) = st_cert.
     Proof.
@@ -902,9 +906,9 @@ Section query_specs.
       | SMTLib.Sort_Bool => false
       end.
 
-    Let as_valuation_correct_orig_current env1 env2 (m : NameMap.t env1 env2)
-        (st_orig_current st_orig_next : @State.t env1)
-        (st_cert_current st_cert_next : @State.t env2) :
+    Let as_valuation_correct_orig_current b1 b2 (m : NameMap.t b1 b2)
+        (st_orig_current st_orig_next : @State.t (btorEnv b1))
+        (st_cert_current st_cert_next : @State.t (btorEnv b2)) :
       state_of_valuation (fun n => Tag.tag_name Tag.Current (NameMap.tag m NameMap.Tag.Original n))
         (as_valuation st_orig_current st_orig_next st_cert_current st_cert_next) = st_orig_current.
     Proof.
@@ -916,9 +920,9 @@ Section query_specs.
       reflexivity.
     Qed.
 
-    Let as_valuation_correct_orig_next env1 env2 (m : NameMap.t env1 env2)
-        (st_orig_current st_orig_next : @State.t env1)
-        (st_cert_current st_cert_next : @State.t env2) :
+    Let as_valuation_correct_orig_next b1 b2 (m : NameMap.t b1 b2)
+        (st_orig_current st_orig_next : @State.t (btorEnv b1))
+        (st_cert_current st_cert_next : @State.t (btorEnv b2)) :
       state_of_valuation (fun n => Tag.tag_name Tag.Next (NameMap.tag m NameMap.Tag.Original n))
         (as_valuation st_orig_current st_orig_next st_cert_current st_cert_next) = st_orig_next.
     Proof.
@@ -930,9 +934,9 @@ Section query_specs.
       reflexivity.
     Qed.
 
-    Let as_valuation_correct_cert_current env1 env2 (m : NameMap.t env1 env2)
-        (st_orig_current st_orig_next : @State.t env1)
-        (st_cert_current st_cert_next : @State.t env2) :
+    Let as_valuation_correct_cert_current b1 b2 (m : NameMap.t b1 b2)
+        (st_orig_current st_orig_next : @State.t (btorEnv b1))
+        (st_cert_current st_cert_next : @State.t (btorEnv b2)) :
       states_match_on m st_orig_current st_cert_current ->
       state_of_valuation (fun n => Tag.tag_name Tag.Current (NameMap.tag m NameMap.Tag.Certificate n))
         (as_valuation st_orig_current st_orig_next st_cert_current st_cert_next) = st_cert_current.
@@ -951,9 +955,9 @@ Section query_specs.
         exact Hmatch.
     Qed.
 
-    Let as_valuation_correct_cert_next env1 env2 (m : NameMap.t env1 env2)
-        (st_orig_current st_orig_next : @State.t env1)
-        (st_cert_current st_cert_next : @State.t env2) :
+    Let as_valuation_correct_cert_next b1 b2 (m : NameMap.t b1 b2)
+        (st_orig_current st_orig_next : @State.t (btorEnv b1))
+        (st_cert_current st_cert_next : @State.t (btorEnv b2)) :
       states_match_on m st_orig_next st_cert_next ->
       state_of_valuation (fun n => Tag.tag_name Tag.Next (NameMap.tag m NameMap.Tag.Certificate n))
         (as_valuation st_orig_current st_orig_next st_cert_current st_cert_next) = st_cert_next.
@@ -1034,41 +1038,48 @@ Section correctness.
       induction Hreachable. all: intuition eauto.
   Qed.
 
-  Definition transfer_state {env1 env2} (m : NameMap.t env1 env2) (st1 : @State.t env1) : @State.t env2 :=
-    fun s r =>
+  Definition transfer_state {b1} (b2 : ABtor2.btor) (m : NameMap.t b1 b2) (st1 : @State.t (btorEnv b1)) : @State.t (btorEnv b2) :=
+    run_operators (btorOperators b2) (fun s r =>
       match find (fun entry => String.eqb (snd entry) (Ref.refName r)) (NameMap.pairs m) with
       | Some (src, _) =>
-        match dec (env1 src = Some s) with
-        | left wf => st1 s (Ref.Mk env1 s src wf)
+        match dec (btorEnv b1 src = Some s) with
+        | left wf => st1 s (Ref.Mk (btorEnv b1) s src wf)
         | right _ => State.empty_default s r
         end
       | None => State.empty_default s r
-      end.
+      end).
 
-  Lemma transfer_state_match {env1 env2} (m : NameMap.t env1 env2) (st : @State.t env1) :
-    states_match_on m st (transfer_state m st).
+  Lemma transfer_state_match {b1} b2 (m : NameMap.t b1 b2) st :
+    states_match_on m st (transfer_state b2 m st).
   Proof.
-    intros src dst Hin. unfold NameMap.refs_of_names, transfer_state.
-    destruct (NameMap.env_wf m src dst Hin) as [s [wf1 wf2]]. cbn [Ref.refName].
-    destruct (find (fun entry => String.eqb (snd entry) dst) (NameMap.pairs m))
+    intros src dst Hin. unfold NameMap.refs_of_names.
+    destruct (NameMap.env_wf m src dst Hin) as [s [wf1 wf2]].
+    unfold transfer_state.
+    rewrite ABtor2.run_operators_preserves; cycle 1. {
+      simpl.
+      eapply NameMap.no_operators_right.
+      exact Hin.
+    }
+    simpl.
+    destruct (find (fun entry => (snd entry =? dst)%string) (NameMap.pairs m))
       as [[k d]|] eqn:Hfind.
-    - apply find_some in Hfind as [Hentry Heq]. apply String.eqb_eq in Heq.
-      change (d = dst) in Heq. subst d.
+    - apply find_some in Hfind as [Hentry Heq].
+      apply String.eqb_eq in Heq. simpl in Heq. subst d.
       replace k with src by (eapply (NameMap.unique_orig m); eassumption).
       now rewrite dec_yes with (prf := wf1).
     - apply find_none with (x := (src, dst)) in Hfind; [|exact Hin].
       cbn in Hfind. now rewrite String.eqb_refl in Hfind.
   Qed.
 
-  Lemma transfer_state_valid b1 b2 (m : NameMap.t (btorEnv b1) (btorEnv b2)) st1 :
-    is_valid b2 (transfer_state m st1).
-  Proof. Admitted.
+  Lemma transfer_state_valid b1 b2 (m : NameMap.t b1 b2) st1 :
+    is_valid b2 (transfer_state b2 m st1).
+  Proof. apply ABtor2.run_operators_valid. Qed.
 
   (* See: Baier, Christel. Principles of model checking. 2008. pp 497 (Definition 7.47) *)
   (* TODO: Not sure how validity fits in here *)
 
   (* Definition 7.47 - (A) *)
-  Definition refines_initial b1 b2 m :=
+  Definition refines_initial b1 b2 (m : NameMap.t b1 b2) :=
     forall st1,
       is_valid b1 st1 ->
       is_initial b1 st1 ->
@@ -1081,7 +1092,7 @@ Section correctness.
     refines_initial b1 b2 m.
   Proof.
     intros Hunsat st1 Hvalid1 Hinitial1.
-    pose (st2 := transfer_state m st1).
+    pose (st2 := transfer_state b2 m st1).
     assert (Hmatch : states_match_on m st1 st2) by apply transfer_state_match.
     assert (Hvalid2 : is_valid b2 st2) by apply transfer_state_valid.
     assert (Hinitial2 : is_initial b2 st2). {
@@ -1091,7 +1102,7 @@ Section correctness.
   Qed.
 
   (* Definition 7.47 - (B.2) *)
-  Definition refines_transition b1 b2 m :=
+  Definition refines_transition b1 b2 (m : NameMap.t b1 b2) :=
     forall st1 st2 st1',
       states_match_on m st1 st2 ->
       is_valid b1 st1 ->
@@ -1107,7 +1118,7 @@ Section correctness.
     refines_transition b1 b2 m.
   Proof.
     intros Hunsat st1 st2 st1' Hmatch Hvalid1 Hvalid1' Htransition1 Hvalid2.
-    pose (st2' := transfer_state m st1').
+    pose (st2' := transfer_state b2 m st1').
     assert (Hmatch' : states_match_on m st1' st2') by apply transfer_state_match.
     assert (Hvalid2' : is_valid b2 st2') by apply transfer_state_valid.
     assert (Htransition2 : is_next b2 st2 st2'). {
@@ -1119,7 +1130,7 @@ Section correctness.
   (* Definition 7.47 - (B.1)
      Baier uses equality here, but I think we can relax that to (inverse) implication
    *)
-  Definition refines_property b1 b2 m :=
+  Definition refines_property b1 b2 (m : NameMap.t b1 b2) :=
     forall st1 st2,
       states_match_on m st1 st2 ->
       is_valid b1 st1 ->
@@ -1221,3 +1232,23 @@ Section correctness.
 
   Print Assumptions certificate_check_sound.
 End correctness.
+
+Record certificate_check_queries := {
+  certificate_basecase : SMTLib.query;
+  certificate_induction : SMTLib.query;
+  refinement_properties : SMTLib.query;
+  refinement_reset : SMTLib.query;
+  refinement_transition : SMTLib.query;
+}.
+
+Definition get_certificate_check_queries (original certificate : Btor2.Raw.btor) : result certificate_check_queries :=
+  let* original' := Btor2.Raw.to_abstract original in
+  let* certificate' := Btor2.Raw.to_abstract certificate in
+  let* name_map := construct_name_map original' certificate' in
+  ret {|
+    certificate_basecase := query_init_state_bad certificate';
+    certificate_induction := query_inductive_violation certificate';
+    refinement_properties := query_refines_property original' certificate' name_map;
+    refinement_reset := query_refines_reset original' certificate' name_map;
+    refinement_transition := query_refines_transition original' certificate' name_map;
+  |}.
