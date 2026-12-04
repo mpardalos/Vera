@@ -62,10 +62,14 @@ let value line parser token =
   | id, Value (width, kind) -> width, ExprRef (name id), kind
   | _ -> error line ("not a value ID: " ^ token)
 
+let operand line parser token =
+  let negated = String.starts_with ~prefix:"-" token in
+  let id = if negated then String.sub token 1 (String.length token - 1) else token in
+  let width, expr, _ = value line parser id in
+  width, (if negated then Not expr else expr)
+
 let operation line parser result opcode args =
-  let operand token =
-    let width, expr, _ = value line parser token in width, expr
-  in
+  let operand = operand line parser in
   let unary boolean ctor =
     match operands line 1 args with
     | [e] ->
@@ -239,7 +243,7 @@ let parse_line parser line text =
                 let width = sort line parser sid in
                 let tw, _, kind = value line parser target in
                 if kind <> State then error line "init/next target must be a state";
-                let sw, source, _ = value line parser source in
+                let sw, source = operand line parser source in
                 equal_width line width tw;
                 equal_width line width sw;
                 let target = name (positive line target) in
@@ -249,7 +253,7 @@ let parse_line parser line text =
         | "bad", args ->
             (match operands line 1 args with
             | [source] ->
-                let width, source, _ = value line parser source in
+                let width, source = operand line parser source in
                 equal_width line Z.one width;
                 Statement, Some (Bad source)
             | _ -> assert false)
