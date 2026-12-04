@@ -122,12 +122,6 @@ Module StrMap.
   Include MapExtras.
 End StrMap.
 
-Module StrSet.
- Module X' := OrdersAlt.Update_OT String_as_OT.
- Module MSet := MSetList.Make X'.
- Include FSetCompat.Backport_Sets String_as_OT MSet.
-End StrSet.
-
 Equations opt_or_else : forall {A}, option A -> A -> A :=
   opt_or_else (Some x) _ := x;
   opt_or_else None o := o.
@@ -587,3 +581,257 @@ Notation trace msg x := (trace_ msg (fun tt => x)).
 
 Definition result := sum string.
 
+
+From Stdlib Require Import MSets Morphisms.
+From Stdlib Require OrdersEx.
+
+Module Type UsualWSets.
+  Declare Module E : UsualDecidableType.
+  Include WSetsOn E.
+End UsualWSets.
+
+Module Type UsualWSetsWithDisjoint.
+  Include UsualWSets.
+  Parameter disjoint : t -> t -> bool.
+  Parameter disjoint_spec : forall a b,
+    disjoint a b = true <-> Empty (inter a b).
+End UsualWSetsWithDisjoint.
+
+Module MySet(Import S : UsualWSetsWithDisjoint).
+  Module Facts := MSetFacts.WFactsOn E S.
+  Module Dec := MSetDecide.WDecideOn E S.
+  Module Props := MSetProperties.WPropertiesOn E S.
+  Import Facts.
+  Import Dec.
+  Import Props.
+  Definition Disjoint (a b : t) : Prop := Empty (inter a b).
+
+  Opaque disjoint.
+
+  Global Instance Disjoint_m : Proper (Equal ==> Equal ==> iff) Disjoint.
+  Proof.
+    unfold Disjoint.
+    intros x y Hxy a b Hab.
+    setoid_rewrite <- Hxy.
+    setoid_rewrite <- Hab.
+    reflexivity.
+  Qed.
+
+  Global Instance disjoint_m : Proper (Equal ==> Equal ==> Logic.eq) disjoint.
+  Proof.
+    intros x y Hxy a b Hab.
+    destruct (disjoint x a) eqn:Exa; destruct (disjoint y b) eqn:Eyb; auto.
+    - apply disjoint_spec in Exa. rewrite Hxy, Hab in Exa.
+      apply disjoint_spec in Exa. congruence.
+    - apply disjoint_spec in Eyb. rewrite <- Hxy, <- Hab in Eyb.
+      apply disjoint_spec in Eyb. congruence.
+  Qed.
+
+  Global Instance Disjoint_subset_m :
+    Proper
+      (Subset ==> Subset ==> Basics.flip Basics.impl)
+      Disjoint.
+  Proof.
+    unfold Disjoint, Empty, Subset.
+    intros left left' Hleft right right' Hright Hdisjoint elt Helt.
+    apply inter_spec in Helt.
+    apply (Hdisjoint elt).
+    apply inter_spec.
+    destruct Helt as [Hinleft Hinright].
+    split; [apply Hleft | apply Hright]; assumption.
+  Qed.
+
+  Global Instance Disjoint_subset_m_flip :
+    Proper
+      (Subset --> Subset --> Basics.impl)
+      Disjoint.
+  Proof.
+    unfold Basics.flip.
+    intros left left' Hleft right right' Hright Hdisjoint.
+    eapply Disjoint_subset_m; eassumption.
+  Qed.
+
+  Lemma Disjoint_sym a b : Disjoint a b -> Disjoint b a.
+  Proof. unfold Disjoint. fsetdec. Qed.
+
+  Add Parametric Relation : t Disjoint
+    symmetry proved by Disjoint_sym
+    as Disjoint_rel.
+
+  Global Instance dec_vs_Empty (a : t) : DecProp (Empty a).
+  Proof.
+    destruct (is_empty a) eqn:Eq.
+    - left.
+      now apply is_empty_spec.
+    - right. intros contra.
+      apply is_empty_spec in contra.
+      congruence.
+  Qed.
+
+  Global Instance dec_vs_In (v : E.t) (a : t) : DecProp (In v a).
+  Proof.
+    destruct (mem v a) eqn:Eq.
+    - left. now apply mem_spec.
+    - right. intros contra. apply mem_spec in contra.
+      congruence.
+  Qed.
+
+  Global Instance dec_vs_disjoint (a b : t) : DecProp (Disjoint a b).
+  Proof.
+    destruct (disjoint a b) eqn:Eq.
+    - left. now apply disjoint_spec.
+    - right. intros contra. apply disjoint_spec in contra.
+      congruence.
+  Qed.
+
+  Global Instance dec_vs_subset (a b : t) : DecProp (Subset a b).
+  Proof.
+    destruct (subset a b) eqn:Eq.
+    - left. now apply subset_spec.
+    - right. intros contra. apply subset_spec in contra.
+      congruence.
+  Qed.
+
+  Global Instance dec_vs_Equal (a b : t) : DecProp (Equal a b).
+  Proof.
+    destruct (equal a b) eqn:Eq.
+    - left. now apply equal_spec.
+    - right. intros contra. apply equal_spec in contra.
+      congruence.
+  Qed.
+
+  Definition of_list (l : list E.t) := fold_left (Basics.flip add) l empty.
+
+  Lemma In_of_list_helper {a s l} :
+    (List.In a l \/ In a s) ->
+    In a (fold_left (Basics.flip add) l s).
+  Proof.
+    unfold Basics.flip.
+    revert a s.
+    induction l; intros *.
+    - intros [[]|H]. assumption.
+    - intros [[H|H]|H]; simpl.
+      + subst. apply IHl. right. fsetdec.
+      + apply IHl. left. assumption.
+      + apply IHl. fsetdec.
+  Qed.
+
+  Lemma In_of_list_helper2 {a s l} :
+    In a (fold_left (Basics.flip add) l s) ->
+    (List.In a l \/ In a s).
+  Proof.
+    unfold Basics.flip.
+    revert a s.
+    induction l; intros * H; [solve [auto]|].
+    simpl in H.
+    apply IHl in H. clear IHl. destruct H.
+    - left. right. exact H.
+    - destruct (E.eq_dec a0 a) as [e|e].
+      + left. left. symmetry. exact e.
+      + right. fsetdec.
+  Qed.
+
+  Lemma In_of_list {a l} :
+    In a (of_list l) <-> List.In a l.
+  Proof.
+    unfold of_list.
+    split; intros.
+    - apply In_of_list_helper2 in H.
+      destruct H.
+      + assumption.
+      + fsetdec.
+    - apply In_of_list_helper.
+      left. assumption.
+  Qed.
+
+  Lemma of_list_nil :
+    Equal (of_list nil) empty.
+  Proof.
+    unfold Equal.
+    setoid_rewrite In_of_list.
+    setoid_rewrite empty_iff.
+    split; inversion 1.
+  Qed.
+
+  Lemma of_list_cons {x l} :
+    Equal (of_list (x :: l)) (add x (of_list l)).
+  Proof.
+    unfold Equal.
+    split; intros H.
+    - rewrite In_of_list in H.
+      destruct H.
+      + subst. fsetdec.
+      + rewrite <- In_of_list in H.
+        fsetdec.
+    - rewrite In_of_list.
+      destruct (E.eq_dec a x) as [e|e].
+      + left. symmetry. exact e.
+      + right.
+        rewrite <- In_of_list.
+        fsetdec.
+  Qed.
+
+  Lemma subset_of_list {l1 l2} :
+    list_subset l1 l2 ->
+    Subset (of_list l1) (of_list l2).
+  Proof.
+    revert l2. induction l1; intros l2 Hsub.
+    - inv Hsub. fsetdec.
+    - inv Hsub. fold (list_subset l1 l2) in *.
+      rewrite of_list_cons.
+      insterU IHl1.
+      apply In_of_list in H1.
+      fsetdec.
+  Qed.
+
+  Global Instance of_list_subset :
+    Proper
+      (@list_subset E.t ==> Subset)
+      of_list.
+  Proof. intros l1 l2 Hsub. now apply subset_of_list. Qed.
+
+  Lemma disjoint_of_list {l1 l2} :
+    Common.disjoint l1 l2 ->
+    Disjoint (of_list l1) (of_list l2).
+  Proof.
+    unfold Disjoint.
+    induction 1.
+    - rewrite of_list_nil.
+      fsetdec.
+    - rewrite of_list_cons.
+      rewrite <- In_of_list in H.
+      fsetdec.
+  Qed.
+
+  Lemma subset_singleton_iff x s : Subset (singleton x) s <-> In x s.
+  Proof. split; fsetdec. Qed.
+
+  Ltac setdec :=
+    unfold Disjoint in *;
+    (* setdec can't handle Subset under binders, so we simplify some special cases.
+       (Mostly used for the (~ Subset _ _) case)
+    *)
+    repeat match goal with
+           | H : context[Subset (singleton _) _] |- _ => setoid_rewrite subset_singleton_iff in H
+           | |- context[Subset (singleton _) _] => setoid_rewrite subset_singleton_iff
+     end;
+    fsetdec.
+End MySet.
+
+Module StrSet.
+  Include MSetList.Make(OrdersEx.String_as_OT).
+  Definition disjoint (a b : t) := is_empty (inter a b).
+  Lemma disjoint_spec a b : disjoint a b = true <-> Empty (inter a b).
+  Proof. unfold disjoint. apply is_empty_spec. Qed.
+  Include MySet.
+
+  (* Existing callers use the implication-style set facts. *)
+  Definition subset_1 := @Facts.subset_1.
+  Definition subset_2 := @Facts.subset_2.
+  Definition add_3 := @Facts.add_3.
+  Definition union_2 := @Facts.union_2.
+  Definition union_3 := @Facts.union_3.
+  Definition singleton_2 := @Facts.singleton_2.
+  Definition empty_1 : Empty empty := empty_spec.
+  Arguments empty_1 {_} _.
+End StrSet.
