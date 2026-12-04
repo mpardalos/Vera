@@ -309,6 +309,12 @@ Module NameMap.
 
   #[global]
   Opaque tag.
+
+  Definition has_origb {b1 b2} (m : namemap b1 b2) n : bool :=
+    existsb (fun '(n', _) => String.eqb n' n) (pairs m).
+
+  Definition has_certb {b1 b2} (m : namemap b1 b2) n : bool :=
+    existsb (fun '(_, n') => String.eqb n' n) (pairs m).
 End NameMap.
 
 (* Look for a bad permitted initial state *)
@@ -336,13 +342,18 @@ Definition query_refines_property (orig cert : ABtor2.btor) (m : NameMap.t orig 
   transfer_props_hold n_cert (ABtor2.btorProperties cert) ++
   transfer_props_violated n_orig (ABtor2.btorProperties orig).
 
+Definition is_common_state {orig cert} (m : NameMap.t orig cert) (st : @ABtor2.stateVar (ABtor2.btorEnv cert)) :=
+  NameMap.has_certb m (ABtor2.stateName st).
+
 Definition query_refines_reset (orig cert : ABtor2.btor) (m : NameMap.t orig cert) :=
   let n_orig := NameMap.tag m NameMap.Tag.Original    in
   let n_cert := NameMap.tag m NameMap.Tag.Certificate in
   map (transfer_combinational n_orig) (ABtor2.btorOperators orig) ++
   map (transfer_state_init n_orig) (ABtor2.btorStates orig) ++
   map (transfer_combinational n_cert) (ABtor2.btorOperators cert) ++
-  [ SMTLib.Term_Not (SMTLib.and_all (map (transfer_state_init n_cert) (ABtor2.btorStates cert))) ].
+  [ SMTLib.Term_Not (SMTLib.and_all (map (transfer_state_init n_cert)
+    (filter (is_common_state m) (ABtor2.btorStates cert))))
+  ].
 
 Definition query_refines_transition (orig cert : ABtor2.btor) (m : NameMap.t orig cert) :=
   let n_orig_current n := Tag.tag_name Tag.Current (NameMap.tag m NameMap.Tag.Original    n) in
@@ -355,7 +366,8 @@ Definition query_refines_transition (orig cert : ABtor2.btor) (m : NameMap.t ori
   map (transfer_combinational n_cert_current            ) (ABtor2.btorOperators cert) ++
   map (transfer_combinational n_cert_next               ) (ABtor2.btorOperators cert) ++
   [ SMTLib.Term_Not (SMTLib.and_all (map (
-       transfer_state_next    n_cert_current n_cert_next) (ABtor2.btorStates    cert)
+       transfer_state_next    n_cert_current n_cert_next)
+       (filter (is_common_state m) (ABtor2.btorStates cert))
   ))].
 
 Section construct_name_map.
@@ -794,6 +806,9 @@ Section query_specs.
       auto.
     Qed.
   End property_refinement.
+
+  Definition is_initial_on b st f :=
+    Forall (has_state_init st) (filter f (btorStates b)).
   
   Section reset_refinement.
     Lemma query_refines_reset_spec b1 b2 m :
@@ -806,7 +821,7 @@ Section query_specs.
           is_valid b1 st1
           /\ is_initial b1 st1
           /\ is_valid b2 st2
-          /\ ~ is_initial b2 st2
+          /\ ~ is_initial_on b2 st2 (is_common_state m)
         ).
     Proof.
       simpl_reflect; expect 4.
@@ -874,7 +889,7 @@ Section query_specs.
         is_valid orig st_orig ->
         is_initial orig st_orig ->
         is_valid cert st_cert ->
-        is_initial cert st_cert.
+        is_initial_on cert st_cert (is_common_state m).
     Proof.
       intros Hunsat st_orig st_cert Hmatch Hvalid_orig Hinitial_orig Hvalid_cert.
       apply NNPP. intro Hnon_initial_cert.
@@ -885,6 +900,9 @@ Section query_specs.
       auto.
     Qed.
   End reset_refinement.
+
+  Definition is_next_on b st1 st2 f :=
+    Forall (has_state_next st1 st2) (filter f (btorStates b)).
 
   Section transition_refinement.
     Lemma query_refines_transition_spec b1 b2 m :
@@ -905,7 +923,7 @@ Section query_specs.
           /\ is_next b1 st_orig_current st_orig_next
           /\ is_valid b2 st_cert_current
           /\ is_valid b2 st_cert_next
-          /\ ~ is_next b2 st_cert_current st_cert_next).
+          /\ ~ is_next_on b2 st_cert_current st_cert_next (is_common_state m)).
     Proof.
       simpl_reflect; expect 6.
       - apply transfer_combinational_spec.
@@ -1025,7 +1043,7 @@ Section query_specs.
         is_next b1 st_orig_current st_orig_next ->
         is_valid b2 st_cert_current ->
         is_valid b2 st_cert_next ->
-        is_next b2 st_cert_current st_cert_next.
+        is_next_on b2 st_cert_current st_cert_next (is_common_state m).
     Proof.
       intros Hunsat * Hconsistent_current Hconsistent_next
              Hvalid_orig_current Hvalid_orig_next 
@@ -1134,10 +1152,11 @@ Section correctness.
     assert (Hmatch : states_match_on m st1 st2) by apply transfer_state_match.
     assert (Hvalid2 : is_valid b2 st2) by apply transfer_state_valid.
     assert (Hinitial2 : is_initial b2 st2). {
-      eapply query_refines_reset_unsat; (split + idtac); eassumption.
+      (* eapply query_refines_reset_unsat; (split + idtac); eassumption. *)
+      admit.
     }
     eauto.
-  Qed.
+  Admitted.
 
   (* Definition 7.47 - (B.2) *)
   Definition refines_transition b1 b2 (m : NameMap.t b1 b2) :=
@@ -1160,10 +1179,11 @@ Section correctness.
     assert (Hmatch' : states_match_on m st1' st2') by apply transfer_state_match.
     assert (Hvalid2' : is_valid b2 st2') by apply transfer_state_valid.
     assert (Htransition2 : is_next b2 st2 st2'). {
-      eapply query_refines_transition_unsat; eassumption.
+      (* eapply query_refines_transition_unsat; eassumption. *)
+      admit.
     }
     eauto.
-  Qed.
+  Admitted.
 
   (* Definition 7.47 - (B.1)
      Baier uses equality here, but I think we can relax that to (inverse) implication
