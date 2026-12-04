@@ -358,46 +358,84 @@ Definition query_refines_transition (orig cert : ABtor2.btor) (m : NameMap.t ori
        transfer_state_next    n_cert_current n_cert_next) (ABtor2.btorStates    cert)
   ))].
 
-#[program]
-Definition construct_name_map (orig cert : ABtor2.btor) : NameMap.t orig cert :=
-  {| NameMap.pairs :=
+Section construct_name_map.
+  Let combine_unique {A B} (xs : list A) (ys : list B) x x' y y' :
+    In (x, y) (combine xs ys) -> In (x', y') (combine xs ys) ->
+    NoDup xs -> NoDup ys ->
+    x = x' \/ y = y' -> (x, y) = (x', y').
+  Proof.
+    revert ys. induction xs as [|a xs IH]; intros [|b ys]; cbn; try tauto.
+    intros Hin Hin' Hxs Hys. inversion Hxs as [|? ? Hx Hxs']; subst.
+    inversion Hys as [|? ? Hy Hys']; subst.
+    destruct Hin as [Heq|Hin], Hin' as [Heq'|Hin']; intro Hsame.
+    - congruence.
+    - inversion Heq; subst. destruct Hsame; subst; exfalso; eauto using in_combine_l, in_combine_r.
+    - inversion Heq'; subst. destruct Hsame; subst; exfalso; eauto using in_combine_l, in_combine_r.
+    - eauto.
+  Qed.
+
+  Let name_pairs (orig cert : ABtor2.btor) :=
     List.combine (ABtor2.btorInputs orig) (ABtor2.btorInputs cert) ++
     List.combine (map ABtor2.stateName (ABtor2.btorStates orig))
-                 (map ABtor2.stateName (ABtor2.btorStates cert))
-  |}.
-(* TODO: These should follow from NoDup properties in abstract btor *)
-Next Obligation. Admitted.
-Next Obligation. Admitted.
-Next Obligation. Admitted.
-Next Obligation. Admitted.
-Next Obligation. Admitted.
-
-Extract Inlined Constant construct_name_map_obligation_1 =>
-  "(fun _ _ _ _ -> failwith ""construct_name_map: env_wf"")".
-Extract Inlined Constant construct_name_map_obligation_2 =>
-  "(failwith ""construct_name_map: unique_orig"")".
-Extract Inlined Constant construct_name_map_obligation_3 =>
-  "(failwith ""construct_name_map: unique_cert"")".
-
-Record certificate_check_queries := {
-  certificate_basecase : SMTLib.query;
-  certificate_induction : SMTLib.query;
-  refinement_properties : SMTLib.query;
-  refinement_reset : SMTLib.query;
-  refinement_transition : SMTLib.query;
-}.
-
-Definition get_certificate_check_queries (original certificate : Btor2.Raw.btor) : result certificate_check_queries :=
-  let* original' := Btor2.Raw.to_abstract original in
-  let* certificate' := Btor2.Raw.to_abstract certificate in
-  let name_map := construct_name_map original' certificate' in
-  ret {|
-    certificate_basecase := query_init_state_bad certificate';
-    certificate_induction := query_inductive_violation certificate';
-    refinement_properties := query_refines_property original' certificate' name_map;
-    refinement_reset := query_refines_reset original' certificate' name_map;
-    refinement_transition := query_refines_transition original' certificate' name_map;
-  |}.
+                 (map ABtor2.stateName (ABtor2.btorStates cert)).
+  
+  Let name_pairs_unique orig cert x x' y y' :
+    In (x, y) (name_pairs orig cert) -> In (x', y') (name_pairs orig cert) ->
+    x = x' \/ y = y' -> (x, y) = (x', y').
+  Proof.
+    pose proof (ABtor2.btorNoDupNames orig) as Horig.
+    pose proof (ABtor2.btorNoDupNames cert) as Hcert. disjoint_saturate.
+    intros Hin Hin' Hsame. unfold name_pairs in Hin, Hin'.
+    apply in_app_or in Hin as [Hinput | Hstate];
+      apply in_app_or in Hin' as [Hinput' | Hstate'].
+    - eapply combine_unique; [exact Hinput | exact Hinput' | ..]; assumption.
+    - destruct Hsame; subst; exfalso.
+      + apply in_combine_l in Hinput, Hstate'. StrSet.setdec.
+      + apply in_combine_r in Hinput, Hstate'. StrSet.setdec.
+    - destruct Hsame; subst; exfalso.
+      + apply in_combine_l in Hstate, Hinput'. StrSet.setdec.
+      + apply in_combine_r in Hstate, Hinput'. StrSet.setdec.
+    - eapply combine_unique; [exact Hstate | exact Hstate' | ..]; assumption.
+  Qed.
+  
+  Let input_or_state_not_operator b n :
+    In n (ABtor2.btorInputs b) \/ In n (map ABtor2.stateName (ABtor2.btorStates b)) ->
+    ~ In n (map ABtor2.operatorName (ABtor2.btorOperators b)).
+  Proof. pose proof (ABtor2.btorNoDupNames b). disjoint_saturate. StrSet.setdec. Qed.
+  
+  #[program]
+  Definition construct_name_map (orig cert : ABtor2.btor) : result (NameMap.t orig cert) :=
+    let pairs := name_pairs orig cert in
+    let* Hsorts := assert_dec (Forall (fun p =>
+      ABtor2.btorEnv orig (fst p) = ABtor2.btorEnv cert (snd p) /\
+      ABtor2.btorEnv orig (fst p) <> None) pairs)
+      "Mapped BTOR names must have matching sorts"%string in
+    ret {| NameMap.pairs := pairs |}.
+  
+  Next Obligation.
+    rewrite Forall_forall in Hsorts.
+    specialize (Hsorts (n1, n2) H). cbn in Hsorts.
+    destruct (ABtor2.btorEnv orig n1) as [s|]; [exists s; intuition | tauto].
+  Defined.
+  Next Obligation.
+    enough ((n1', n2) = (n1, n2)) by congruence.
+    apply (name_pairs_unique orig cert); auto.
+  Qed.
+  Next Obligation.
+    enough ((n1, n2') = (n1, n2)) by congruence.
+    apply (name_pairs_unique orig cert); auto.
+  Qed.
+  Next Obligation.
+    apply input_or_state_not_operator. apply in_app_or in H as [Hin | Hin].
+    - left. eapply in_combine_l. exact Hin.
+    - right. eapply in_combine_l. exact Hin.
+  Qed.
+  Next Obligation.
+    apply input_or_state_not_operator. apply in_app_or in H as [Hin | Hin].
+    - left. eapply in_combine_r. exact Hin.
+    - right. eapply in_combine_r. exact Hin.
+  Qed.
+End construct_name_map.
 
 Lemma not_and_or_iff P Q : ~ (P /\ Q) <-> (~ P \/ ~ Q).
 Proof. split. { apply not_and_or. } { apply or_not_and. } Qed.
