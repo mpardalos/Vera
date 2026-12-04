@@ -175,12 +175,53 @@ Module Abstract.
 
   Definition operatorRef {env} (op : operatorVar) := Ref.Mk env (operatorSort op) (operatorName op) (operatorWf op).
 
+  Fixpoint expr_reads {env s} (e : @expr env s) : StrSet.t :=
+    match e with
+    | ExprRef r => StrSet.singleton (Ref.refName r)
+    | Constant _ => StrSet.empty
+    | UnsignedExtend _ a | Slice _ _ _ a | Neg a | Not a | Inc a | Dec a
+    | RedAnd a | RedOr a => expr_reads a
+    | Iff a b | Implies a b | Eq a b | NEq a b
+    | UnsignedGt a b | UnsignedGtE a b | UnsignedLt a b | UnsignedLtE a b
+    | And a b | NAnd a b | Or a b | NOr a b | XOr a b | XNor a b
+    | Sll a b | Srl a b | Add a b | Mul a b | UnsignedDiv a b
+    | UnsignedRem a b | Sub a b | Concat a b => StrSet.union (expr_reads a) (expr_reads b)
+    | ITE c a b => StrSet.union (expr_reads c) (StrSet.union (expr_reads a) (expr_reads b))
+    end.
+
+  Definition operator_reads {env} (op : @operatorVar env) := expr_reads (operatorExpr op).
+
+  Definition input_state_names {env} (inputs : list name) (states : list (@stateVar env)) :=
+    fold_right StrSet.add StrSet.empty (inputs ++ map stateName states).
+
+  Inductive operators_sorted {env} : StrSet.t -> list (@operatorVar env) -> Prop :=
+  | operators_sorted_nil vars : operators_sorted vars []
+  | operators_sorted_cons vars op ops :
+      StrSet.Subset (operator_reads op) vars ->
+      operators_sorted (StrSet.add (operatorName op) vars) ops ->
+      operators_sorted vars (op :: ops).
+
+  Global Instance dec_operators_sorted {env} vars ops : DecProp (@operators_sorted env vars ops).
+  Proof.
+    revert vars.
+    induction ops as [|op ops IH]; intros vars.
+    - left. constructor.
+    - destruct (StrSet.subset (operator_reads op) vars) eqn:Hreads.
+      2: { right. inversion 1 as [|? ? ? Hsubset _].
+           apply StrSet.subset_1 in Hsubset. congruence. }
+      apply StrSet.subset_2 in Hreads.
+      destruct (IH (StrSet.add (operatorName op) vars)) as [Hsorted|Hsorted].
+      + left. constructor; assumption.
+      + right. inversion 1. contradiction.
+  Defined.
+
   Record btor := {
     btorEnv : environment;
     btorInputs : list name;
     btorOperators : list operatorVar;
     btorStates : list stateVar;
     btorProperties : list (expr (BitVec 1)); (* safety property is: all properties are *false* *)
+    btorOperatorsSorted : operators_sorted (input_state_names btorInputs btorStates) btorOperators;
     btorNoDupNames : NoDup (btorInputs ++ map stateName btorStates ++ map operatorName btorOperators);
     btorNamesCovered : forall name sort, btorEnv name = Some sort -> In name (btorInputs ++ map stateName btorStates ++ map operatorName btorOperators);
     btorInputsWf : Forall (fun n => exists s, btorEnv n = Some s) btorInputs
@@ -598,6 +639,7 @@ Module Raw.
       end.
 
   Section model_conversion.
+    (* TODO: This is slop. Clean me up *)
     Import Abstract (stateName, stateSort, operatorName, operatorSort).
 
     Definition of_abstract (b : Abstract.btor) : btor :=
@@ -664,13 +706,15 @@ Module Raw.
       let* operators := mapT (@read_operator env) ops in
       let* props := mapT (fun e => expect_sort (BitVec 1) (@expr_to_abstract env e))
                          (map_opt (fun nd => match nd with Bad e => Some e | _ => None end) b) in
+      let* sorted := assert_dec _ (H1 := Abstract.dec_operators_sorted (Abstract.input_state_names inputs states) operators)
+        "BTOR operators are not in dependency order" in
       let names := (inputs ++ map stateName states ++ map operatorName operators)%list in
       let* unique := assert_dec (NoDup names) "Duplicate BTOR name" in
       let* covered := assert_dec (incl (map fst bindings) names) "Missing BTOR declaration" in
       let* inputs_wf := assert_dec (Forall (fun n => exists s, env n = Some s) inputs) "Undeclared input" in
       ret {| Abstract.btorEnv := env; Abstract.btorInputs := inputs; Abstract.btorStates := states;
              Abstract.btorOperators := operators; Abstract.btorProperties := props;
-             Abstract.btorNoDupNames := unique; Abstract.btorInputsWf := inputs_wf;
+             Abstract.btorOperatorsSorted := sorted; Abstract.btorNoDupNames := unique; Abstract.btorInputsWf := inputs_wf;
              Abstract.btorNamesCovered := fun n s H => covered n (lookup_covered bindings n s H) |}.
   End model_conversion.
 

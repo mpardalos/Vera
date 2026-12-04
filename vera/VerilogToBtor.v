@@ -152,7 +152,7 @@ Record partial_state {benv} := {
 }.
 
 Record btor_partial {benv} := {
-  operators : StrMap.t ABtor2.operatorVar;
+  operators : list ABtor2.operatorVar;
   states : StrMap.t partial_state;
   properties : list (ABtor2.expr (Btor2.Sort.BitVec 1))
 }.
@@ -200,12 +200,11 @@ Definition set_next {benv s} (name : Btor2.name) (expr : ABtor2.expr s) : btor_p
     operators := operators st; properties := properties st
   |}.
 
-Definition set_operator {benv} (op : @ABtor2.operatorVar benv) : btor_partialM unit :=
-  let* st := get (m := btor_partialM) in
-  let name := ABtor2.operatorName op in
-  assert_dec (StrMap.find name (operators st) = None) ("Multiple operator assignments to " ++ name);;
+Definition add_operator {benv} (op : @ABtor2.operatorVar benv) : btor_partialM unit :=
+  let* st := get in
   put (T:=btor_partial) {|
-    operators := StrMap.add name op (operators st);
+    (* Might want to construct this list backwards and flip at the end *)
+    operators := (operators st) ++ [op];
     states := states st; properties := properties st
   |}.
 
@@ -218,7 +217,7 @@ Equations transfer_module_item {venv} : @Verilog.module_item venv -> @btor_parti
     set_next (Var.varName lhs) rhs'
   | V.AlwaysComb (V.BlockingAssign (V.AssignVar lhs wt_lhs) wf rhs) =>
     let* rhs' := lift (transfer_expr rhs) in
-    set_operator {|
+    add_operator {|
       ABtor2.operatorName := Var.varName lhs;
       ABtor2.operatorExpr := rhs';
       ABtor2.operatorWf := transfer_env_valid wt_lhs
@@ -255,16 +254,20 @@ Definition state_of_partial {benv} (name : Btor2.name) (p : partial_state) : res
 #[program]
 Definition btor_of_partial {benv} (inputs : list Btor2.name) (p : @btor_partial benv) : result ABtor2.btor :=
   let* states := mapT (uncurry state_of_partial) (StrMap.elements (states p)) in
-  let ops := map snd (StrMap.elements (operators p)) in
-  let* unique := assert_dec (NoDup (inputs ++ map ABtor2.stateName states ++ map ABtor2.operatorName ops))
+  let available := ABtor2.input_state_names inputs states in
+  (* TODO: We might be able to skip this check. It should follow from sortedness of the Verilog *)
+  let* sorted := assert_dec (ABtor2.operators_sorted available (operators p))
+    "BTOR operators are not in dependency order" in
+  let* unique := assert_dec (NoDup (inputs ++ map ABtor2.stateName states ++ map ABtor2.operatorName (operators p)))
     "Duplicate BTOR name" in
   let* inputs_wf := assert_dec (Forall (fun n => exists s, benv n = Some s) inputs)
     "Undeclared BTOR input" in
   inr {|
     ABtor2.btorInputs := inputs;
-    ABtor2.btorOperators := ops;
+    ABtor2.btorOperators := operators p;
     ABtor2.btorStates := states;
     ABtor2.btorProperties := properties p;
+    ABtor2.btorOperatorsSorted := sorted;
     ABtor2.btorNoDupNames := unique;
     ABtor2.btorInputsWf := inputs_wf;
   |}.
@@ -272,5 +275,5 @@ Next Obligation. (* No undefined vars *) Admitted.
 
 Definition verilog_to_btor {i o} (v : V.vmodule i o) : result ABtor2.btor :=
   let* partial := execStateT (transfer_module_body (V.modBody v))
-    {| operators := StrMap.empty _; states := StrMap.empty _; properties := [] |} in
+    {| operators := []; states := StrMap.empty _; properties := [] |} in
   btor_of_partial (map Var.varName (V.module_inputs v)) partial.
