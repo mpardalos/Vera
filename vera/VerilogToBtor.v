@@ -245,35 +245,33 @@ Definition state_of_partial {benv} (name : Btor2.name) (p : partial_state) : res
     inr {|
       ABtor2.stateName := name;
       ABtor2.stateSort := pstateSort p;
-      ABtor2.stateInit := init;
-      ABtor2.stateNext := next;
+      ABtor2.stateInit := Some init;
+      ABtor2.stateNext := Some next;
       ABtor2.stateWf := wf
     |}
   end.
 
 #[program]
-Definition btor_of_partial {benv} (inputs : list Btor2.name) (p : @btor_partial benv) : result ABtor2.btor :=
+Definition btor_of_partial {benv} (p : @btor_partial benv) : result ABtor2.btor :=
   let* states := mapT (uncurry state_of_partial) (StrMap.elements (states p)) in
-  let available := ABtor2.input_state_names inputs states in
   (* TODO: We might be able to skip this check. It should follow from sortedness of the Verilog *)
-  let* sorted := assert_dec (ABtor2.operators_sorted available (operators p))
+  let* sorted := assert_dec (ABtor2.operators_sorted (StrSet.of_list (map ABtor2.stateName states)) (operators p))
     "BTOR operators are not in dependency order" in
-  let* unique := assert_dec (NoDup (inputs ++ map ABtor2.stateName states ++ map ABtor2.operatorName (operators p)))
+  let* unique := assert_dec (NoDup (map ABtor2.stateName states ++ map ABtor2.operatorName (operators p)))
     "Duplicate BTOR name" in
-  let* inputs_wf := assert_dec (Forall (fun n => exists s, benv n = Some s) inputs)
-    "Undeclared BTOR input" in
   inr {|
-    ABtor2.btorInputs := inputs;
     ABtor2.btorOperators := operators p;
     ABtor2.btorStates := states;
     ABtor2.btorProperties := properties p;
     ABtor2.btorOperatorsSorted := sorted;
     ABtor2.btorNoDupNames := unique;
-    ABtor2.btorInputsWf := inputs_wf;
   |}.
 Next Obligation. (* No undefined vars *) Admitted.
 
 Definition verilog_to_btor {i o} (v : V.vmodule i o) : result ABtor2.btor :=
+  let input_states := fold_left (fun acc var => StrMap.add (Var.varName var)
+    {| pstateSort := Var.varType var; pstateInit := None; pstateNext := None |} acc)
+    (V.module_inputs v) (StrMap.empty _) in
   let* partial := execStateT (transfer_module_body (V.modBody v))
-    {| operators := []; states := StrMap.empty _; properties := [] |} in
-  btor_of_partial (map Var.varName (V.module_inputs v)) partial.
+    {| operators := []; states := input_states; properties := [] |} in
+  btor_of_partial partial.

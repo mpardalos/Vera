@@ -5,6 +5,7 @@ From Stdlib Require Import String.
 From Stdlib Require Import Ascii.
 From Stdlib Require Import Psatz.
 From Stdlib Require Import List.
+From Stdlib Require Import Sorting.Permutation.
 From Stdlib Require Import Basics.
 From Stdlib Require Import Classical.
 From Stdlib Require Import Morphisms.
@@ -115,20 +116,28 @@ Section expressions.
   Definition transfer_props_violated {env} (props : list (ABtor2.expr (Btor2.Sort.BitVec 1))) : SMTLib.query :=
     [ SMTLib.Term_Not (SMTLib.and_all (map transfer_prop props)) ].
 
-  Definition transfer_state_init {env} (var : ABtor2.stateVar) : SMTLib.term SMTLib.Sort_Bool :=
-    SMTLib.Term_Eq
-      (SMTLib.Term_Const (transfer_ref (ABtor2.stateRef var)))
-      (transfer_expr (ABtor2.stateInit var)).
+  Definition transfer_state_inits {env} : list ABtor2.stateVar -> SMTLib.query :=
+    map_opt (fun var =>
+      match ABtor2.stateInit var with
+      | Some e => Some (SMTLib.Term_Eq
+        (SMTLib.Term_Const (transfer_ref (ABtor2.stateRef var)))
+        (transfer_expr e)) 
+      | None => None
+      end).
 End expressions.
 
 Section state_relation.
   Variable transfer_name_current : string -> string.
   Variable transfer_name_next : string -> string.
 
-  Definition transfer_state_next {env} (var : ABtor2.stateVar) : SMTLib.term SMTLib.Sort_Bool :=
-    SMTLib.Term_Eq
-      (SMTLib.Term_Const (transfer_ref transfer_name_next (ABtor2.stateRef var)))
-      (transfer_expr transfer_name_current (ABtor2.stateNext var)).
+  Definition transfer_state_nexts {env} : list ABtor2.stateVar -> SMTLib.query :=
+    map_opt (fun var =>
+      match ABtor2.stateNext var with
+      | Some e => Some (SMTLib.Term_Eq
+        (SMTLib.Term_Const (transfer_ref transfer_name_next (ABtor2.stateRef var)))
+        (transfer_expr transfer_name_current e)) 
+      | None => None
+      end).
 End state_relation.
 
 Module Tag.
@@ -320,7 +329,7 @@ End NameMap.
 (* Look for a bad permitted initial state *)
 Definition query_init_state_bad (b : ABtor2.btor) : SMTLib.query :=
   let n := id in
-  map (transfer_state_init n) (ABtor2.btorStates b) ++
+  transfer_state_inits n (ABtor2.btorStates b) ++
   map (transfer_combinational n) (ABtor2.btorOperators b) ++
   transfer_props_violated n (ABtor2.btorProperties b) .
 
@@ -330,7 +339,7 @@ Definition query_inductive_violation (b : ABtor2.btor) : SMTLib.query :=
   let n_next    := Tag.tag_name Tag.Next in
   map (transfer_combinational n_current) (ABtor2.btorOperators b) ++
   map (transfer_combinational n_next) (ABtor2.btorOperators b) ++
-  map (transfer_state_next n_current n_next) (ABtor2.btorStates b) ++
+  transfer_state_nexts n_current n_next (ABtor2.btorStates b) ++
   transfer_props_hold n_current (ABtor2.btorProperties b) ++
   transfer_props_violated n_next (ABtor2.btorProperties b).
 
@@ -349,9 +358,9 @@ Definition query_refines_reset (orig cert : ABtor2.btor) (m : NameMap.t orig cer
   let n_orig := NameMap.tag m NameMap.Tag.Original    in
   let n_cert := NameMap.tag m NameMap.Tag.Certificate in
   map (transfer_combinational n_orig) (ABtor2.btorOperators orig) ++
-  map (transfer_state_init n_orig) (ABtor2.btorStates orig) ++
+  transfer_state_inits n_orig (ABtor2.btorStates orig) ++
   map (transfer_combinational n_cert) (ABtor2.btorOperators cert) ++
-  [ SMTLib.Term_Not (SMTLib.and_all (map (transfer_state_init n_cert)
+  [ SMTLib.Term_Not (SMTLib.and_all (transfer_state_inits n_cert
     (filter (is_common_state m) (ABtor2.btorStates cert))))
   ].
 
@@ -362,15 +371,47 @@ Definition query_refines_transition (orig cert : ABtor2.btor) (m : NameMap.t ori
   let n_cert_next n    := Tag.tag_name Tag.Next    (NameMap.tag m NameMap.Tag.Certificate n) in
   map (transfer_combinational n_orig_current            ) (ABtor2.btorOperators orig) ++
   map (transfer_combinational n_orig_next               ) (ABtor2.btorOperators orig) ++
-  map (transfer_state_next    n_orig_current n_orig_next) (ABtor2.btorStates    orig) ++
+       transfer_state_nexts   n_orig_current n_orig_next  (ABtor2.btorStates    orig) ++
   map (transfer_combinational n_cert_current            ) (ABtor2.btorOperators cert) ++
   map (transfer_combinational n_cert_next               ) (ABtor2.btorOperators cert) ++
-  [ SMTLib.Term_Not (SMTLib.and_all (map (
-       transfer_state_next    n_cert_current n_cert_next)
+  [ SMTLib.Term_Not (SMTLib.and_all (
+       transfer_state_nexts   n_cert_current n_cert_next
        (filter (is_common_state m) (ABtor2.btorStates cert))
   ))].
 
 Section construct_name_map.
+  Let declaration_names (b : ABtor2.btor) :=
+    let is_input := fun st =>
+      match ABtor2.stateInit st, ABtor2.stateNext st with
+      | None, None => true
+      | _, _ => false
+      end in
+    let '(inputs, states) := List.partition is_input (ABtor2.btorStates b) in
+    (map ABtor2.stateName inputs, map ABtor2.stateName states).
+
+  Let partition_permutation {A} (f : A -> bool) xs :
+    let '(yes, no) := partition f xs in Permutation xs (yes ++ no).
+  Proof.
+    induction xs as [|x xs IH]; cbn; [constructor|].
+    destruct (partition f xs) as [yes no]. destruct (f x); cbn.
+    - now apply perm_skip.
+    - etransitivity; [now apply perm_skip, IH|apply Permutation_middle].
+  Qed.
+
+  Let declaration_names_wf b inputs states :
+    declaration_names b = (inputs, states) ->
+    NoDup ((inputs ++ states) ++ map ABtor2.operatorName (ABtor2.btorOperators b)).
+  Proof.
+    unfold declaration_names.
+    match goal with |- context[partition ?f ?xs] =>
+      pose proof (partition_permutation f xs) as Hperm;
+      destruct (partition f xs) as [yes no]
+    end.
+    intros [= <- <-]. rewrite <- map_app.
+    eapply Permutation_NoDup; [apply Permutation_app_tail, Permutation_map, Hperm|].
+    apply ABtor2.btorNoDupNames.
+  Qed.
+
   Let combine_unique {A B} (xs : list A) (ys : list B) x x' y y' :
     In (x, y) (combine xs ys) -> In (x', y') (combine xs ys) ->
     NoDup xs -> NoDup ys ->
@@ -386,66 +427,63 @@ Section construct_name_map.
     - eauto.
   Qed.
 
-  Let name_pairs (orig cert : ABtor2.btor) :=
-    List.combine (ABtor2.btorInputs orig) (ABtor2.btorInputs cert) ++
-    List.combine (map ABtor2.stateName (ABtor2.btorStates orig))
-                 (map ABtor2.stateName (ABtor2.btorStates cert)).
-  
-  Let name_pairs_unique orig cert x x' y y' :
-    In (x, y) (name_pairs orig cert) -> In (x', y') (name_pairs orig cert) ->
+  Let paired_names_unique {A B} (xs xs' : list A) (ys ys' : list B) x x' y y' :
+    let pairs := combine xs ys ++ combine xs' ys' in
+    NoDup (xs ++ xs') -> NoDup (ys ++ ys') ->
+    In (x, y) pairs -> In (x', y') pairs ->
     x = x' \/ y = y' -> (x, y) = (x', y').
   Proof.
-    pose proof (ABtor2.btorNoDupNames orig) as Horig.
-    pose proof (ABtor2.btorNoDupNames cert) as Hcert. disjoint_saturate.
-    intros Hin Hin' Hsame. unfold name_pairs in Hin, Hin'.
-    apply in_app_or in Hin as [Hinput | Hstate];
-      apply in_app_or in Hin' as [Hinput' | Hstate'].
-    - eapply combine_unique; [exact Hinput | exact Hinput' | ..]; assumption.
-    - destruct Hsame; subst; exfalso.
-      + apply in_combine_l in Hinput, Hstate'. StrSet.setdec.
-      + apply in_combine_r in Hinput, Hstate'. StrSet.setdec.
-    - destruct Hsame; subst; exfalso.
-      + apply in_combine_l in Hstate, Hinput'. StrSet.setdec.
-      + apply in_combine_r in Hstate, Hinput'. StrSet.setdec.
-    - eapply combine_unique; [exact Hstate | exact Hstate' | ..]; assumption.
+    cbv zeta. intros Hxs Hys. disjoint_saturate.
+    rewrite !in_app_iff. intros [Hin|Hin] [Hin'|Hin'] Hsame;
+      try (eapply combine_unique; eassumption).
+    all: apply in_combine_l in Hin as Hl; apply in_combine_l in Hin' as Hl';
+      apply in_combine_r in Hin, Hin'; destruct Hsame; subst; exfalso;
+      match goal with D : disjoint ?l ?r, L : In ?x ?l, R : In ?x ?r |- _ =>
+        exact (disjoint_l_intro _ _ _ _ D L R)
+      end.
   Qed.
-  
-  Let input_or_state_not_operator b n :
-    In n (ABtor2.btorInputs b) \/ In n (map ABtor2.stateName (ABtor2.btorStates b)) ->
-    ~ In n (map ABtor2.operatorName (ABtor2.btorOperators b)).
-  Proof. pose proof (ABtor2.btorNoDupNames b). disjoint_saturate. StrSet.setdec. Qed.
-  
+
   #[program]
   Definition construct_name_map (orig cert : ABtor2.btor) : result (NameMap.t orig cert) :=
-    let pairs := name_pairs orig cert in
+    let '(orig_inputs, orig_states) := declaration_names orig in
+    let '(cert_inputs, cert_states) := declaration_names cert in
+    let pairs := (List.combine orig_inputs cert_inputs ++ List.combine orig_states cert_states)%list in
     let* Hsorts := assert_dec (Forall (fun p =>
       ABtor2.btorEnv orig (fst p) = ABtor2.btorEnv cert (snd p) /\
       ABtor2.btorEnv orig (fst p) <> None) pairs)
       "Mapped BTOR names must have matching sorts"%string in
-    ret {| NameMap.pairs := pairs |}.
-  
+    ret {|
+      NameMap.pairs := pairs;
+      NameMap.env_wf := fun n _ _ => exist _ (opt_def (Btor2.Sort.BitVec 1) (ABtor2.btorEnv orig n)) _;
+    |}. 
   Next Obligation.
-    rewrite Forall_forall in Hsorts.
-    specialize (Hsorts (n1, n2) H). cbn in Hsorts.
-    destruct (ABtor2.btorEnv orig n1) as [s|]; [exists s; intuition | tauto].
-  Defined.
+    rewrite Forall_forall in Hsorts. specialize (Hsorts (n, s) ltac:(assumption)). cbn in Hsorts.
+    destruct (ABtor2.btorEnv orig n); cbn; intuition congruence.
+  Qed.
+
+  Local Ltac declaration_facts :=
+    repeat match goal with
+    | E : (_, _) = declaration_names ?b |- _ =>
+      apply eq_sym, declaration_names_wf, NoDup_app_iff in E as [? [_ ?]]
+    end.
+
   Next Obligation.
+    declaration_facts.
     enough ((n1', n2) = (n1, n2)) by congruence.
-    apply (name_pairs_unique orig cert); auto.
+    eapply paired_names_unique; [| |eassumption|eassumption|]; auto.
   Qed.
   Next Obligation.
+    declaration_facts.
     enough ((n1, n2') = (n1, n2)) by congruence.
-    apply (name_pairs_unique orig cert); auto.
+    eapply paired_names_unique; [| |eassumption|eassumption|]; auto.
   Qed.
   Next Obligation.
-    apply input_or_state_not_operator. apply in_app_or in H as [Hin | Hin].
-    - left. eapply in_combine_l. exact Hin.
-    - right. eapply in_combine_l. exact Hin.
+    declaration_facts. disjoint_saturate. apply in_app_iff in H as [Hin|Hin];
+      eauto using disjoint_l_intro, in_combine_l.
   Qed.
   Next Obligation.
-    apply input_or_state_not_operator. apply in_app_or in H as [Hin | Hin].
-    - left. eapply in_combine_r. exact Hin.
-    - right. eapply in_combine_r. exact Hin.
+    declaration_facts. disjoint_saturate. apply in_app_iff in H as [Hin|Hin];
+      eauto using disjoint_l_intro, in_combine_r.
   Qed.
 End construct_name_map.
 
@@ -521,7 +559,6 @@ Section query_specs.
       (transfer_combinational tn var)
       (fun ρ => state_of_valuation tn ρ _ (operatorRef var) = eval (state_of_valuation tn ρ) (operatorExpr var)).
   Proof.
-    unfold transfer_state_init.
     eapply SMTLib.term_reflect_proper; [reflexivity|idtac|solve [apply SMTLib.term_reflect_eq]].
     intros ρ. destruct var. destruct operatorSort0.
     simpl.
@@ -552,32 +589,49 @@ Section query_specs.
       (fun ρ => ~ Forall (fun (e : expr (Sort.BitVec 1)) => eval (state_of_valuation tn ρ) e = BV.zeros 1) props).
   Proof. simpl_reflect. apply transfer_prop_spec. Qed.
 
-  Lemma transfer_state_init_spec env tn var :
-    SMTLib.term_reflect
-      (transfer_state_init tn var)
+  Lemma and_True_l_iff P : (True /\ P) <-> P. Proof. tauto. Qed.
+  Lemma and_True_r_iff P : (P /\ True) <-> P. Proof. tauto. Qed.
+
+  Lemma transfer_state_inits_spec env tn vars :
+    SMTLib.smt_reflect
+      (transfer_state_inits tn vars)
       (fun ρ => let st := state_of_valuation tn ρ in
-        st _ (stateRef var) = eval st (stateInit var)).
+        Forall (has_state_init st) vars).
   Proof.
-    unfold transfer_state_init.
-    eapply SMTLib.term_reflect_proper; [reflexivity|idtac|solve [apply SMTLib.term_reflect_eq]].
-    intros ρ. destruct var. destruct stateSort0.
-    setoid_rewrite <- transfer_expr_correct.
-    unfold state_of_valuation, transfer_ref. simpl.
-    reflexivity.
+    unfold transfer_state_inits.
+    induction vars; simp map_opt.
+    - setoid_rewrite Forall_nil_iff. apply SMTLib.smt_reflect_nil.
+    - setoid_rewrite Forall_cons_iff.
+      unfold has_state_init.
+      destruct (ABtor2.stateInit a); simpl.
+      + apply SMTLib.smt_reflect_cons; [clear IHvars|exact IHvars].
+        eapply SMTLib.term_reflect_proper; [reflexivity|idtac|solve [apply SMTLib.term_reflect_eq]].
+        intros ρ. destruct a. destruct stateSort0.
+        setoid_rewrite <- transfer_expr_correct.
+        unfold state_of_valuation, transfer_ref. simpl.
+        reflexivity.
+      + setoid_rewrite and_True_l_iff. exact IHvars.
   Qed.
 
-  Lemma transfer_state_next_spec env tn_current tn_next var :
-    SMTLib.term_reflect
-      (transfer_state_next tn_current tn_next var)
+  Lemma transfer_state_nexts_spec env tn_current tn_next vars :
+    SMTLib.smt_reflect
+      (transfer_state_nexts tn_current tn_next vars)
       (fun ρ => let st tn := state_of_valuation tn ρ in
-        st tn_next _ (stateRef var) = eval (st tn_current) (stateNext var)).
+        Forall (has_state_next (st tn_current) (st tn_next)) vars).
   Proof.
-    unfold transfer_state_next.
-    eapply SMTLib.term_reflect_proper; [reflexivity|idtac|solve [apply SMTLib.term_reflect_eq]].
-    intros ρ. destruct var. destruct stateSort0.
-    setoid_rewrite <- transfer_expr_correct.
-    unfold state_of_valuation, transfer_ref. simpl.
-    reflexivity.
+    unfold transfer_state_nexts.
+    induction vars; simp map_opt.
+    - setoid_rewrite Forall_nil_iff. apply SMTLib.smt_reflect_nil.
+    - setoid_rewrite Forall_cons_iff.
+      unfold has_state_next.
+      destruct (ABtor2.stateNext a); simpl.
+      + apply SMTLib.smt_reflect_cons; [clear IHvars|exact IHvars].
+        eapply SMTLib.term_reflect_proper; [reflexivity|idtac|solve [apply SMTLib.term_reflect_eq]].
+        intros ρ. destruct a. destruct stateSort0.
+        setoid_rewrite <- transfer_expr_correct.
+        unfold state_of_valuation, transfer_ref. simpl.
+        reflexivity.
+      + setoid_rewrite and_True_l_iff. exact IHvars.
   Qed.
 
   Section initial_state.
@@ -590,7 +644,7 @@ Section query_specs.
         ).
     Proof.
       simpl_reflect; expect 3.
-      - apply transfer_state_init_spec.
+      - apply transfer_state_inits_spec.
       - apply transfer_combinational_spec.
       - apply transfer_prop_spec.
     Qed.
@@ -653,7 +707,7 @@ Section query_specs.
       simpl_reflect; expect 5.
       - apply transfer_combinational_spec.
       - apply transfer_combinational_spec.
-      - apply transfer_state_next_spec.
+      - apply transfer_state_nexts_spec.
       - apply transfer_prop_spec.
       - apply transfer_prop_spec.
     Qed.
@@ -826,9 +880,9 @@ Section query_specs.
     Proof.
       simpl_reflect; expect 4.
       - apply transfer_combinational_spec.
-      - apply transfer_state_init_spec.
+      - apply transfer_state_inits_spec.
       - apply transfer_combinational_spec.
-      - apply transfer_state_init_spec.
+      - apply transfer_state_inits_spec.
     Qed.
 
     (* TODO: Duplicated from above. Should probably remove duplication *)
@@ -928,10 +982,10 @@ Section query_specs.
       simpl_reflect; expect 6.
       - apply transfer_combinational_spec.
       - apply transfer_combinational_spec.
-      - apply transfer_state_next_spec.
+      - apply transfer_state_nexts_spec.
       - apply transfer_combinational_spec.
       - apply transfer_combinational_spec.
-      - apply transfer_state_next_spec.
+      - apply transfer_state_nexts_spec.
     Qed.
 
     Let as_valuation {env1 env2}
@@ -1151,11 +1205,13 @@ Section correctness.
     pose (st2 := transfer_state b2 m st1).
     assert (Hmatch : states_match_on m st1 st2) by apply transfer_state_match.
     assert (Hvalid2 : is_valid b2 st2) by apply transfer_state_valid.
-    assert (Hinitial2 : is_initial b2 st2). {
-      (* eapply query_refines_reset_unsat; (split + idtac); eassumption. *)
-      admit.
+    assert (Hinitial_common2 : is_initial_on b2 st2 (is_common_state m)). {
+      eapply query_refines_reset_unsat; (split + idtac); eassumption.
     }
-    eauto.
+    exists (run_state_inits (ABtor2.btorStates b2) st2). unpack_goal.
+    - (* run_state_inits preserves validity *) admit.
+    - (* run_state_inits is initial *) admit.
+    - (* run_state_inits does not change anything in m *) admit.
   Admitted.
 
   (* Definition 7.47 - (B.2) *)

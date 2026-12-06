@@ -159,8 +159,8 @@ Module Abstract.
   Record stateVar {env} := {
     stateName : name;
     stateSort : Sort.t;
-    stateInit : expr stateSort;
-    stateNext : expr stateSort;
+    stateInit : option (expr stateSort);
+    stateNext : option (expr stateSort);
     stateWf : env stateName = Some stateSort;
   }.
 
@@ -191,9 +191,6 @@ Module Abstract.
 
   Definition operator_reads {env} (op : @operatorVar env) := expr_reads (operatorExpr op).
 
-  Definition input_state_names {env} (inputs : list name) (states : list (@stateVar env)) :=
-    StrSet.of_list (inputs ++ map stateName states).
-
   Inductive operators_sorted {env} : StrSet.t -> list (@operatorVar env) -> Prop :=
   | operators_sorted_nil vars : operators_sorted vars []
   | operators_sorted_cons vars op ops :
@@ -217,14 +214,12 @@ Module Abstract.
 
   Record btor := {
     btorEnv : environment;
-    btorInputs : list name;
     btorOperators : list operatorVar;
     btorStates : list stateVar;
     btorProperties : list (expr (BitVec 1)); (* safety property is: all properties are *false* *)
-    btorOperatorsSorted : operators_sorted (input_state_names btorInputs btorStates) btorOperators;
-    btorNoDupNames : NoDup (btorInputs ++ map stateName btorStates ++ map operatorName btorOperators);
-    btorNamesCovered : forall name sort, btorEnv name = Some sort -> In name (btorInputs ++ map stateName btorStates ++ map operatorName btorOperators);
-    btorInputsWf : Forall (fun n => exists s, btorEnv n = Some s) btorInputs
+    btorOperatorsSorted : operators_sorted (StrSet.of_list (map stateName btorStates)) btorOperators;
+    btorNoDupNames : NoDup (map stateName btorStates ++ map operatorName btorOperators);
+    btorNamesCovered : forall name sort, btorEnv name = Some sort -> In name (map stateName btorStates ++ map operatorName btorOperators);
   }.
 
   Module State.
@@ -345,10 +340,16 @@ Module Abstract.
       st _ (operatorRef var) = eval st (operatorExpr var).
 
     Definition has_state_init {env} (st : State.t) (var : stateVar) : Prop :=
-      st _ (stateRef var) = eval st (stateInit var).
+      match stateInit var with
+      | Some e => st _ (stateRef var) = eval st e
+      | None => True
+      end.
 
     Definition has_state_next {env} (st0 st1 : State.t) (var : stateVar) : Prop :=
-      st1 _ (stateRef var) = eval st0 (stateNext var).
+      match stateNext var with
+      | Some e => st1 _ (stateRef var) = eval st0 e
+      | None => True
+      end.
 
     Definition holds_prop {env} (st : State.t) (prop : expr (Sort.BitVec 1)) : Prop :=
       eval st prop = BV.zeros 1.
@@ -398,12 +399,18 @@ Module Abstract.
     Definition run_operators {env} := fold_left (flip run_operator).
 
     Definition run_state_init {env} (s : stateVar) (st : State.t) : State.t := 
-      State.set_ref (stateRef s) (eval st (stateInit s)) st.
+      match stateInit s with
+      | Some e => State.set_ref (stateRef s) (eval st e) st
+      | None => st
+      end.
 
     Definition run_state_inits {env} := fold_left (flip run_state_init).
 
     Definition run_state_next {env} (s : stateVar) (st : State.t) : State.t := 
-      State.set_ref (stateRef s) (eval st (stateNext s)) st.
+      match stateNext s with
+      | Some e => State.set_ref (stateRef s) (eval st e) st
+      | None => st
+      end.
 
     Definition run_state_nexts {env} := fold_left (flip run_state_next).
 
@@ -466,7 +473,7 @@ Module Abstract.
       eapply run_operators_sorted.
       - apply btorOperatorsSorted.
       - assumption.
-      - unfold input_state_names. StrSet.setdec.
+      - StrSet.setdec.
     Qed.
   End executable.
 
@@ -721,14 +728,14 @@ Module Raw.
     Import Abstract (stateName, stateSort, operatorName, operatorSort).
 
     Definition of_abstract (b : Abstract.btor) : btor :=
-      let inputs := map_opt (fun n => option_map (StateDecl n) (Abstract.btorEnv b n))
-                            (Abstract.btorInputs b) in
       let states := Abstract.btorStates b in
-      (inputs ++ map (fun st => StateDecl (stateName st) (stateSort st)) states ++
+      (map (fun st => StateDecl (stateName st) (stateSort st)) states ++
        map (fun op => Operator (operatorSort op) (operatorName op)
                                (expr_of_abstract (Abstract.operatorExpr op))) (Abstract.btorOperators b) ++
-       flat_map (fun st => [StateInit (stateSort st) (stateName st) (expr_of_abstract (Abstract.stateInit st));
-                            StateNext (stateSort st) (stateName st) (expr_of_abstract (Abstract.stateNext st))]) states ++
+       flat_map (fun st =>
+         let update := fun mk e => mk (stateSort st) (stateName st) (expr_of_abstract e) in
+         map_opt id [option_map (update StateInit) (Abstract.stateInit st);
+                     option_map (update StateNext) (Abstract.stateNext st)]) states ++
        map (fun e => Bad (expr_of_abstract e)) (Abstract.btorProperties b))%list.
 
     Definition lookup {A} (entries : list (name * A)) (n : name) :=
@@ -748,18 +755,17 @@ Module Raw.
       ret {| Abstract.operatorName := n; Abstract.operatorExpr := body; Abstract.operatorWf := wf |}.
 
     Definition read_state {env} (inits nexts : list (name * expr)) '(n, s)
-        : result (name + @Abstract.stateVar env) :=
-      match lookup inits n, lookup nexts n with
-      | None, None => ret (inl n) (* An unconstrained declaration is an input. *)
-      | Some _, None => inl ("State has init but no next: " ++ n)
-      | init, Some next =>
-        let* wf := assert_dec (env n = Some s) ("Invalid state: " ++ n) in
-        (* Without an init, the initial value is unconstrained. *)
-        let* init := expect_sort s (expr_to_abstract (opt_def (ExprRef n) init)) in
-        let* next := expect_sort s (expr_to_abstract next) in
-        ret (inr {| Abstract.stateName := n; Abstract.stateInit := init;
-                    Abstract.stateNext := next; Abstract.stateWf := wf |})
-      end.
+        : result (@Abstract.stateVar env) :=
+      let* wf := assert_dec (env n = Some s) ("Invalid state: " ++ n) in
+      let read_update := fun entry =>
+        match entry with
+        | None => ret None
+        | Some e => let* body := expect_sort s (@expr_to_abstract env e) in ret (Some body)
+        end in
+      let* init := read_update (lookup inits n) in
+      let* next := read_update (lookup nexts n) in
+      ret {| Abstract.stateName := n; Abstract.stateInit := init;
+             Abstract.stateNext := next; Abstract.stateWf := wf |}.
 
     Definition read_updates (decls : list (name * Sort.t)) (updates : list (name * Sort.t * expr))
         : result (list (name * expr)) :=
@@ -778,21 +784,18 @@ Module Raw.
         (map_opt (fun nd => match nd with StateInit s n e => Some (n, s, e) | _ => None end) b) in
       let* nexts := read_updates decls
         (map_opt (fun nd => match nd with StateNext s n e => Some (n, s, e) | _ => None end) b) in
-      let* vars := mapT (@read_state env inits nexts) decls in
-      let inputs := map_opt (fun v => match v with inl n => Some n | _ => None end) vars in
-      let states := map_opt (fun v => match v with inr st => Some st | _ => None end) vars in
+      let* states := mapT (@read_state env inits nexts) decls in
       let* operators := mapT (@read_operator env) ops in
       let* props := mapT (fun e => expect_sort (BitVec 1) (@expr_to_abstract env e))
                          (map_opt (fun nd => match nd with Bad e => Some e | _ => None end) b) in
-      let* sorted := assert_dec _ (H1 := Abstract.dec_operators_sorted (Abstract.input_state_names inputs states) operators)
+      let* sorted := assert_dec _ (H1 := Abstract.dec_operators_sorted (StrSet.of_list (map stateName states)) operators)
         "BTOR operators are not in dependency order" in
-      let names := (inputs ++ map stateName states ++ map operatorName operators)%list in
+      let names := (map stateName states ++ map operatorName operators)%list in
       let* unique := assert_dec (NoDup names) "Duplicate BTOR name" in
       let* covered := assert_dec (incl (map fst bindings) names) "Missing BTOR declaration" in
-      let* inputs_wf := assert_dec (Forall (fun n => exists s, env n = Some s) inputs) "Undeclared input" in
-      ret {| Abstract.btorEnv := env; Abstract.btorInputs := inputs; Abstract.btorStates := states;
+      ret {| Abstract.btorEnv := env; Abstract.btorStates := states;
              Abstract.btorOperators := operators; Abstract.btorProperties := props;
-             Abstract.btorOperatorsSorted := sorted; Abstract.btorNoDupNames := unique; Abstract.btorInputsWf := inputs_wf;
+             Abstract.btorOperatorsSorted := sorted; Abstract.btorNoDupNames := unique;
              Abstract.btorNamesCovered := fun n s H => covered n (lookup_covered bindings n s H) |}.
   End model_conversion.
 
