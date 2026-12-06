@@ -113,6 +113,9 @@ def main():
 
     args.output.mkdir(parents=True, exist_ok=True)
     campaign = Path(tempfile.mkdtemp(prefix="run-", dir=args.output.resolve()))
+    latest = campaign / "latest"
+    latest.symlink_to(campaign.name, target_is_directory=True)
+    latest.replace(campaign.parent / "latest")
     for label in ("OK", "BAD"):
         (campaign / label).mkdir()
     print(campaign, flush=True)
