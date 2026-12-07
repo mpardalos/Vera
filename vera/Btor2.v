@@ -7,6 +7,7 @@ From Stdlib Require Streams.
 Import Streams (Stream).
 From Stdlib Require Import Relations.Relation_Operators.
 From Stdlib Require Import Relations.Operators_Properties.
+From Stdlib Require Import Relation_Definitions RelationClasses Morphisms.
 (* From Stdlib Require Import BinNums. *)
 (* From Stdlib Require Import Program.Equality. *)
 (* From Stdlib Require Import ProofIrrelevance. *)
@@ -47,6 +48,10 @@ Import SigTNotations.
 Import EqNotations.
 Local Open Scope monad_scope.
 Local Open Scope program_scope.
+
+Declare Scope btor_scope.
+Delimit Scope btor_scope with btor.
+Local Open Scope btor_scope.
 
 Module Sort <: UsualDecidableType.
   Inductive sort :=
@@ -191,6 +196,12 @@ Module Abstract.
 
   Definition operator_reads {env} (op : @operatorVar env) := expr_reads (operatorExpr op).
 
+  Definition state_init_reads {env} (var : @stateVar env) :=
+    match stateInit var with Some e => expr_reads e | None => StrSet.empty end.
+
+  Definition state_next_reads {env} (var : @stateVar env) :=
+    match stateNext var with Some e => expr_reads e | None => StrSet.empty end.
+
   Inductive operators_sorted {env} : StrSet.t -> list (@operatorVar env) -> Prop :=
   | operators_sorted_nil vars : operators_sorted vars []
   | operators_sorted_cons vars op ops :
@@ -238,6 +249,47 @@ Module Abstract.
 
     Definition get {env s} (st : t) (r : Ref.t s) :=
       st s r.
+
+    Definition agree_on {env} (names : StrSet.t) : relation (@state env) :=
+      fun st st' => forall s (r : Ref.t s),
+        StrSet.In (Ref.refName r) names -> st s r = st' s r.
+
+    Module AgreementNotation.
+      Notation "st =( names )= st'" :=
+        (agree_on names st st')
+        (at level 80) : btor_scope.
+    End AgreementNotation.
+    Export AgreementNotation.
+
+    #[global] Instance agree_on_Proper {env} :
+      Proper (StrSet.Equal ==> eq ==> eq ==> iff) (@agree_on env).
+    Proof.
+      intros names names' Hequal st ? <- st' ? <-.
+      unfold agree_on. now setoid_rewrite Hequal.
+    Qed.
+
+    #[global] Instance agree_on_subset {env} :
+      Proper (StrSet.Subset --> eq ==> eq ==> Basics.impl) (@agree_on env).
+    Proof.
+      intros large small Hsub st ? <- st' ? <- Hagree s r Hin.
+      apply Hagree. now apply Hsub.
+    Qed.
+
+    #[global] Instance agree_on_subset_flip {env} :
+      Proper (StrSet.Subset ==> eq ==> eq ==> Basics.flip Basics.impl) (@agree_on env).
+    Proof.
+      intros small large Hsub st ? <- st' ? <-.
+      now apply agree_on_subset.
+    Qed.
+
+    #[global] Instance agree_on_equiv {env} names : Equivalence (@agree_on env names).
+    Proof.
+      split.
+      - intros st s r Hin. reflexivity.
+      - intros st st' Hagree s r Hin. symmetry. now apply Hagree.
+      - intros st mid st' Hleft Hright s r Hin.
+        transitivity (mid s r); [apply Hleft | apply Hright]; exact Hin.
+    Qed.
 
     Lemma set_ref_same {env s} (r : Ref.t s) val (st : t) :
       set_ref r val st s r = val.
@@ -323,18 +375,6 @@ Module Abstract.
     | ExprRef r => State.get st r
     end.
 
-  Lemma eval_agree_on_reads {env s} (e : expr s) (st st' : State.t) :
-    (forall s' (r : Ref.t s'), StrSet.In (Ref.refName r) (expr_reads e) -> st s' r = st' s' r) ->
-    eval st e = eval st' e.
-  Proof.
-    induction e; intro Hagree; try destruct s; cbn [expr_reads eval] in *.
-    all: repeat match goal with
-         | IH : _ -> eval _ ?a = eval _ ?a |- _ =>
-           rewrite IH by (intros; eauto using StrSet.union_2, StrSet.union_3)
-         end; try reflexivity.
-    apply Hagree. now apply StrSet.singleton_2.
-  Qed.
-
   Section relational.
     Definition has_operator { env } (st : State.t) (var : operatorVar) : Prop :=
       st _ (operatorRef var) = eval st (operatorExpr var).
@@ -396,7 +436,11 @@ Module Abstract.
     Definition run_operator {env} (op : operatorVar) (st : State.t) : State.t := 
       State.set_ref (operatorRef op) (eval st (operatorExpr op)) st.
 
-    Definition run_operators {env} := fold_left (flip run_operator).
+    Fixpoint run_operators {env} ops st :=
+      match ops with
+      | [] => st
+      | op :: ops => run_operators ops (run_operator op st)
+      end.
 
     Definition run_state_init {env} (s : stateVar) (st : State.t) : State.t := 
       match stateInit s with
@@ -404,43 +448,148 @@ Module Abstract.
       | None => st
       end.
 
-    Definition run_state_inits {env} := fold_left (flip run_state_init).
-
-    Definition run_state_next {env} (s : stateVar) (st : State.t) : State.t := 
-      match stateNext s with
-      | Some e => State.set_ref (stateRef s) (eval st e) st
-      | None => st
+    Fixpoint run_state_inits {env} vars st :=
+      match vars with
+      | [] => st
+      | var :: vars => run_state_inits vars (run_state_init var st)
       end.
 
-    Definition run_state_nexts {env} := fold_left (flip run_state_next).
+    (* For next state, we compute all of the expression on a snapshot of the state, and then apply them
+       This function returns the update that a stateVar produces on a given state snapshot *)
+    Definition run_state_next {env} (s : stateVar) (st : State.t) : State.t -> State.t := 
+      match stateNext s with
+      | Some e => State.set_ref (stateRef s) (eval st e)
+      | None => id
+      end.
+
+    (* First argument is the snapshot, which remains constant, second
+       is the accumulator for the state being computed *)
+    Fixpoint run_state_nexts' {env} vars st_cur st_next :=
+      match vars with
+      | [] => st_next
+      | var :: vars => run_state_nexts' vars st_cur (run_state_next var st_cur st_next)
+      end.
+
+    Definition run_state_nexts {env} vars st := run_state_nexts' vars st st.
 
     Definition value_list {env} := list {s & Ref.t s * Sort.interp s}.
 
-    Definition set_inputs {env} (values : value_list) (s : State.t) : State.t :=
-      fold_left (fun acc '(s; (r, v)) => State.set_ref r v acc) values s.
+    Fixpoint set_inputs {env} (values : value_list) (st : State.t) : State.t :=
+      match values with
+      | [] => st
+      | (s; (r, v)) :: values => set_inputs values (State.set_ref r v st)
+      end.
 
     Definition initial_state (b : btor) : @State.t (btorEnv b) :=
       (run_state_inits (btorStates b) ∘ run_operators (btorOperators b)) State.empty_default.
 
     Definition next_state (b : btor) (inputs : value_list) : State.t -> State.t :=
       run_state_nexts (btorStates b) ∘ run_operators (btorOperators b) ∘ set_inputs inputs.
+  End executable.
 
-    Lemma run_operator_preserves {env} op st s r : 
-      operatorName op <> Ref.refName r ->
-      run_operator op st s r = st s r.
-    Proof. intros. apply State.set_ref_other. assumption. Qed.
+  (* TODO: Is reset allowed to read from inputs? Or does it have to be constant?
+       Assuming that it has to be constant. Inputs will read from empty_default (0s)
+   *)
+  CoFixpoint runFrom (b : btor) (st : State.t) (input_stream : Stream value_list) : Stream State.t :=
+    Streams.Cons st (runFrom b (next_state b (Streams.hd input_stream) st) (Streams.tl input_stream)).
+
+  Definition run b input_stream := runFrom b (initial_state b) input_stream.
+
+  Section transfers.
+    Lemma eval_agree_on_reads {env s} (e : expr s) (st st' : State.t) :
+      st =( expr_reads e )= st' ->
+      eval st e = eval st' e.
+    Proof.
+      unfold State.agree_on.
+      induction e; intro Hagree; try destruct s; cbn [expr_reads eval] in *.
+      all: repeat match goal with
+           | IH : _ -> eval _ ?a = eval _ ?a |- _ =>
+             rewrite IH by (intros; eauto using StrSet.union_2, StrSet.union_3)
+           end; try reflexivity.
+      apply Hagree. now apply StrSet.singleton_2.
+    Qed.
+
+    Lemma is_valid_transfer b (st1 st2 : State.t) :
+      st1 =( StrSet.of_list (map operatorName (btorOperators b)) )= st2 ->
+      st1 =( StrSet.union_all (map operator_reads (btorOperators b)) )= st2 ->
+      is_valid b st1 -> is_valid b st2.
+    Proof.
+      unfold is_valid, has_operator. rewrite !Forall_forall.
+      intros Hwrites Hreads Hvalid var Hin.
+      specialize (Hvalid var Hin).
+      rewrite <- Hwrites by (cbn [operatorRef Ref.refName]; StrSet.setdec).
+      rewrite Hvalid.
+      apply eval_agree_on_reads.
+      rewrite (StrSet.union_all_member (expr_reads (operatorExpr var))
+                 (map operator_reads (btorOperators b))) by now apply (in_map operator_reads).
+
+      exact Hreads.
+    Qed.
+
+    Lemma is_initial_transfer (b : btor) (st1 st2 : @State.t (btorEnv b)) :
+      st1 =( StrSet.of_list (map stateName (btorStates b)) )= st2 ->
+      st1 =( StrSet.union_all (map state_init_reads (btorStates b)) )= st2 ->
+      is_initial b st1 -> is_initial b st2.
+    Proof.
+      unfold is_initial, has_state_init. rewrite !Forall_forall.
+      intros Hwrites Hreads Hvalid var Hin.
+      specialize (Hvalid var Hin).
+      rewrite <- (StrSet.union_all_member (state_init_reads var)
+                    (map state_init_reads (btorStates b))) in Hreads by now apply in_map.
+      unfold state_init_reads in Hreads.
+      destruct (stateInit var); [|easy].
+      rewrite <- Hwrites by (cbn [stateRef Ref.refName]; StrSet.setdec).
+      rewrite Hvalid.
+      apply eval_agree_on_reads. apply Hreads.
+    Qed.
+
+    Lemma is_next_transfer_current (b : btor) (st1 st2 st' : @State.t (btorEnv b)) :
+      st1 =( StrSet.union_all (map state_next_reads (btorStates b)) )= st2 ->
+      is_next b st1 st' -> is_next b st2 st'.
+    Proof.
+      unfold is_next, has_state_next. rewrite !Forall_forall.
+      intros Hreads Hvalid var Hin.
+      specialize (Hvalid var Hin).
+      rewrite <- (StrSet.union_all_member (state_next_reads var)
+                    (map state_next_reads (btorStates b))) in Hreads by now apply in_map.
+      unfold state_next_reads in Hreads.
+      destruct (stateNext var); [|easy].
+      rewrite Hvalid.
+      apply eval_agree_on_reads. apply Hreads.
+    Qed.
+
+    Lemma is_next_transfer_next (b : btor) (st st1' st2' : @State.t (btorEnv b)) :
+      st1' =( StrSet.of_list (map stateName (btorStates b)) )= st2' ->
+      is_next b st st1' -> is_next b st st2'.
+    Proof.
+      unfold is_next, has_state_next. rewrite !Forall_forall.
+      intros Hwrites Hvalid var Hin.
+      specialize (Hvalid var Hin).
+      destruct (stateNext var); [|easy].
+      rewrite <- Hvalid. symmetry.
+      apply Hwrites. cbn [stateRef Ref.refName]. StrSet.setdec.
+    Qed.
 
     Lemma run_operator_sets {env} op st : 
       run_operator op st _ (operatorRef op) = eval st (operatorExpr op).
     Proof. apply State.set_ref_same. Qed.
 
-    Lemma run_operators_preserves {env} ops (st : State.t) s (r : Ref.t s) :
-      ~ In (Ref.refName r) (map operatorName ops) ->
-      run_operators ops st s r = st s r.
+    Lemma run_operator_preserves {env} l op st : 
+      ~ StrSet.In (operatorName op) l ->
+      run_operator op st =( l )= st.
     Proof.
-      revert st. induction ops as [|op ops IH]; intros st Hfresh; [reflexivity|].
-      change (run_operators ops (run_operator op st) s r = st s r).
-      rewrite IH by (intro Hin; apply Hfresh; now right).
+      intros Hnot_in s r Hin.
+      apply State.set_ref_other.
+      cbn [Ref.refName operatorRef]. StrSet.setdec.
+    Qed.
+
+    Lemma run_operators_preserves {env} l ops (st : State.t) :
+      StrSet.Disjoint (StrSet.of_list (map operatorName ops)) l ->
+      run_operators ops st =( l )= st.
+    Proof.
+      unfold run_operators. revert st.
+      induction ops as [|op ops IH]; intros st Hfresh; [reflexivity|].
+      simpl. rewrite IH by StrSet.setdec.
       apply run_operator_preserves. StrSet.setdec.
     Qed.
 
@@ -453,17 +602,17 @@ Module Abstract.
       intros Hsorted. revert st.
       induction Hsorted as [inputs|inputs op ops Hreads Hsorted IH]; intros st Hunique Hfresh.
       - constructor.
-      - inversion Hunique as [|? ? Hnew Htail]; subst.
-        change (Forall (has_operator (run_operators ops (run_operator op st))) (op :: ops)).
+      - inversion Hunique as [|? ? Hnew Htail]; subst. simpl.
         constructor.
         + unfold has_operator.
-          rewrite run_operators_preserves by assumption.
+          erewrite run_operators_preserves
+            with (l := StrSet.singleton (operatorName op))
+            by (simpl; StrSet.setdec).
           rewrite run_operator_sets.
           apply eval_agree_on_reads.
-          intros.
           rewrite run_operators_preserves by StrSet.setdec.
-          symmetry.
-          apply run_operator_preserves. simpl. StrSet.setdec.
+          rewrite run_operator_preserves by StrSet.setdec.
+          reflexivity.
         + apply IH; [assumption|]. StrSet.setdec.
     Qed.
 
@@ -475,16 +624,57 @@ Module Abstract.
       - assumption.
       - StrSet.setdec.
     Qed.
-  End executable.
 
-  (* TODO: Is reset allowed to read from inputs? Or does it have to be constant?
-       Assuming that it has to be constant. Inputs will read from empty_default (0s)
-   *)
-  CoFixpoint runFrom (b : btor) (st : State.t) (input_stream : Stream value_list) : Stream State.t :=
-    Streams.Cons st (runFrom b (next_state b (Streams.hd input_stream) st) (Streams.tl input_stream)).
+    Lemma set_ref_preserves {env} l st s (r : Ref.t s) v :
+      ~ StrSet.In (Ref.refName r) l ->
+      State.set_ref r v st =( l )= st.
+    Proof.
+      intros Hr_not_in s' r' Hr_in'.
+      unfold State.set_ref.
+      destruct (Sort.eq_dec s s'); [|reflexivity]. subst s'.
+      destruct (Ref.refName r =? Ref.refName r')%string eqn:Ename; [|reflexivity].
+      exfalso.
+      apply String.eqb_eq in Ename. apply Hr_not_in. rewrite Ename. exact Hr_in'.
+    Qed.
 
-  Definition run b input_stream := runFrom b (initial_state b) input_stream.
+    Lemma run_state_init_preserves {env} l var st : 
+      ~ StrSet.In (stateName var) l ->
+      run_state_init var st =( l )= st.
+    Proof.
+      unfold run_state_init. intros.
+      destruct (stateInit var).
+      - apply set_ref_preserves. exact H.
+      - reflexivity.
+    Qed.
+
+    Lemma run_state_init_sets {env} var st : 
+      run_state_init var st _ (stateRef var) =
+        match stateInit var with
+        | Some e => eval st e
+        | None => st _ (stateRef var)
+        end.
+    Proof.
+      unfold run_state_init.
+      destruct (stateInit var).
+      - apply State.set_ref_same.
+      - reflexivity.
+    Qed.
+
+    Lemma run_state_inits_preserves {env} l vars (st : State.t) :
+      StrSet.Disjoint (StrSet.of_list (map stateName vars)) l ->
+      run_state_inits vars st =( l )= st.
+    Proof.
+      revert l st.
+      induction vars; [reflexivity|].
+      intros * Hdisjoint. simpl.
+      rewrite IHvars by StrSet.setdec.
+      apply run_state_init_preserves. StrSet.setdec.
+    Qed.
+  End transfers.
+
 End Abstract.
+
+Export Abstract.State.AgreementNotation.
 
 Module Raw.
   Inductive expr : Type :=

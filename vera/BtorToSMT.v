@@ -25,6 +25,7 @@ From vera Require Import Common.
 From vera Require Import Tactics.
 From vera Require Import Decidable.
 From vera Require Btor2.
+Import (notations) Btor2.
 Module ABtor2 := Btor2.Abstract.
 From vera Require Import Bitvector.
 From vera Require SMTLib.
@@ -35,6 +36,7 @@ Import SigTNotations.
 Import EqNotations.
 Local Open Scope monad_scope.
 Local Open Scope program_scope.
+Local Open Scope btor_scope.
 
 #[local] Coercion Npos : positive >-> N.
 
@@ -769,8 +771,7 @@ Section query_specs.
   End inductive.
 
   Definition states_match_on {b1 b2} (m : NameMap.t b1 b2) (st1 : @State.t (ABtor2.btorEnv b1)) (st2 : @State.t (ABtor2.btorEnv b2)) :=
-    forall n1 n2 (common : In (n1, n2) (NameMap.pairs m)),
-      let '(s; (r1, r2)) := NameMap.refs_of_names m n1 n2 common in
+    forall s (r1 : Ref.t s) (r2 : Ref.t s) (common : In (Ref.refName r1, Ref.refName r2) (NameMap.pairs m)),
       st1 s r1 = st2 s r2.
     
   Section property_refinement.
@@ -833,13 +834,13 @@ Section query_specs.
       (* TODO: AI proof. Clean me up. *)
       destruct (NameMap.split_tag_cert m name) as [Hprivate | [orig [Hin Hshared]]].
       - rewrite Hprivate, dec_yes with (prf := Hsort). reflexivity.
-      - rewrite Hshared. specialize (Hmatch orig name Hin).
+      - rewrite Hshared. unfold states_match_on in Hmatch.
         unfold NameMap.refs_of_names in Hmatch.
         destruct (NameMap.env_wf m orig name Hin) as [s [Horig Hcert]].
         assert (s = Sort.BitVec w) by congruence. subst s.
         rewrite dec_yes with (prf := Horig).
         replace Hsort with Hcert by apply ProofIrrelevance.proof_irrelevance.
-        exact Hmatch.
+        apply (Hmatch (Sort.BitVec w)). exact Hin.
     Qed.
 
     Lemma query_refines_property_unsat orig cert m :
@@ -927,13 +928,13 @@ Section query_specs.
       (* TODO: AI proof. Clean me up. *)
       destruct (NameMap.split_tag_cert m name) as [Hprivate | [orig [Hin Hshared]]].
       - rewrite Hprivate, dec_yes with (prf := Hsort). reflexivity.
-      - rewrite Hshared. specialize (Hmatch orig name Hin).
+      - rewrite Hshared.
         unfold NameMap.refs_of_names in Hmatch.
         destruct (NameMap.env_wf m orig name Hin) as [s [Horig Hcert]].
         assert (s = Sort.BitVec w) by congruence. subst s.
         rewrite dec_yes with (prf := Horig).
         replace Hsort with Hcert by apply ProofIrrelevance.proof_irrelevance.
-        exact Hmatch.
+        apply (Hmatch (Sort.BitVec w)). exact Hin.
     Qed.
 
     Lemma query_refines_reset_unsat orig cert m :
@@ -1056,13 +1057,13 @@ Section query_specs.
       unfold state_of_valuation, as_valuation. simpl.
       destruct (NameMap.split_tag_cert m name) as [Hprivate | [orig [Hin Hshared]]].
       - rewrite Hprivate, dec_yes with (prf := Hsort). reflexivity.
-      - rewrite Hshared. specialize (Hmatch orig name Hin).
+      - rewrite Hshared.
         unfold NameMap.refs_of_names in Hmatch.
         destruct (NameMap.env_wf m orig name Hin) as [s [Horig Hcert]].
         assert (s = Sort.BitVec w) by congruence. subst s.
         rewrite dec_yes with (prf := Horig).
         replace Hsort with Hcert by apply ProofIrrelevance.proof_irrelevance.
-        exact Hmatch.
+        apply (Hmatch (Sort.BitVec w)). exact Hin.
     Qed.
 
     Let as_valuation_correct_cert_next b1 b2 (m : NameMap.t b1 b2)
@@ -1077,13 +1078,13 @@ Section query_specs.
       unfold state_of_valuation, as_valuation. simpl.
       destruct (NameMap.split_tag_cert m name) as [Hprivate | [orig [Hin Hshared]]].
       - rewrite Hprivate, dec_yes with (prf := Hsort). reflexivity.
-      - rewrite Hshared. specialize (Hmatch orig name Hin).
+      - rewrite Hshared.
         unfold NameMap.refs_of_names in Hmatch.
         destruct (NameMap.env_wf m orig name Hin) as [s [Horig Hcert]].
         assert (s = Sort.BitVec w) by congruence. subst s.
         rewrite dec_yes with (prf := Horig).
         replace Hsort with Hcert by apply ProofIrrelevance.proof_irrelevance.
-        exact Hmatch.
+        apply (Hmatch (Sort.BitVec w)). exact Hin.
     Qed.
 
     Lemma query_refines_transition_unsat b1 b2 m :
@@ -1162,21 +1163,21 @@ Section correctness.
   Lemma transfer_state_match {b1} b2 (m : NameMap.t b1 b2) st :
     states_match_on m st (transfer_state b2 m st).
   Proof.
-    intros src dst Hin. unfold NameMap.refs_of_names.
-    destruct (NameMap.env_wf m src dst Hin) as [s [wf1 wf2]].
+    intros s [src srcWf] [dst dstWf] Hin.
+    (* unfold NameMap.refs_of_names.
+     * destruct (NameMap.env_wf m src dst Hin) as [s [wf1 wf2]]. *)
     unfold transfer_state.
-    rewrite ABtor2.run_operators_preserves; cycle 1. {
-      simpl.
-      eapply NameMap.no_operators_right.
-      exact Hin.
-    }
+    pose proof (NameMap.no_operators_right m src dst Hin).
+    rewrite ABtor2.run_operators_preserves
+      with (l := StrSet.singleton dst)
+      by (simpl; StrSet.setdec).
     simpl.
     destruct (find (fun entry => (snd entry =? dst)%string) (NameMap.pairs m))
       as [[k d]|] eqn:Hfind.
     - apply find_some in Hfind as [Hentry Heq].
       apply String.eqb_eq in Heq. simpl in Heq. subst d.
       replace k with src by (eapply (NameMap.unique_orig m); eassumption).
-      now rewrite dec_yes with (prf := wf1).
+      now rewrite dec_yes with (prf := srcWf).
     - apply find_none with (x := (src, dst)) in Hfind; [|exact Hin].
       cbn in Hfind. now rewrite String.eqb_refl in Hfind.
   Qed.
@@ -1197,6 +1198,20 @@ Section correctness.
            /\ is_initial b2 st2
            /\ states_match_on m st1 st2.
 
+  Lemma run_state_inits_is_initial b st :
+    (* Needs sortedness *)
+    is_initial b (run_state_inits (btorStates b) st).
+  Proof.
+    unfold is_initial, has_state_init.
+    induction (btorStates b).
+    all: constructor. all: simpl.
+    - destruct (stateInit a); [|easy].
+      admit.
+    - revert IHl. apply Forall_impl. intros var H.
+      destruct (stateInit var); [|easy].
+      admit.
+  Abort.
+
   Theorem query_refines_reset_correct b1 b2 m :
     SMTLib.unsatisfiable (query_refines_reset b1 b2 m) ->
     refines_initial b1 b2 m.
@@ -1208,11 +1223,44 @@ Section correctness.
     assert (Hinitial_common2 : is_initial_on b2 st2 (is_common_state m)). {
       eapply query_refines_reset_unsat; (split + idtac); eassumption.
     }
-    exists (run_state_inits (ABtor2.btorStates b2) st2). unpack_goal.
-    - (* run_state_inits preserves validity *) admit.
-    - (* run_state_inits is initial *) admit.
+    exists (run_operators (btorOperators b2) (run_state_inits (btorStates b2) st2)). unpack_goal.
+    - apply run_operators_valid.
+    - apply is_initial_transfer with (st1 := run_state_inits (btorStates b2) st2).
+      + symmetry. apply run_operators_preserves.
+        pose proof (btorNoDupNames b2). disjoint_saturate.
+        StrSet.setdec.
+      + symmetry. apply run_operators_preserves.
+        (* Stratification is needed here somehow *)
+        admit.
+      + admit.
     - (* run_state_inits does not change anything in m *) admit.
   Admitted.
+
+  Lemma states_match_on_transfer_left b1 b2 (m : NameMap.t b1 b2) st1 st1' st2 :
+    st1 =( StrSet.of_list (map fst (NameMap.pairs m)))= st1' ->
+    states_match_on m st1 st2 -> states_match_on m st1' st2.
+  Proof.
+    intros Hmatch_common1 Hmatch.
+    intros s [n1 wf1] [n2 wf2] Hcommon_names.
+    rewrite <- Hmatch_common1; cycle 1. {
+      apply StrSet.In_of_list. simpl in *.
+      change n1 with (fst (n1, n2)). now apply in_map.
+    }
+    apply Hmatch. exact Hcommon_names.
+  Qed.
+
+  Lemma states_match_on_transfer_right b1 b2 (m : NameMap.t b1 b2) st1 st2 st2' :
+    st2 =( StrSet.of_list (map snd (NameMap.pairs m)))= st2' ->
+    states_match_on m st1 st2 -> states_match_on m st1 st2'.
+  Proof.
+    intros Hmatch_common2 Hmatch.
+    intros s [n1 wf1] [n2 wf2] Hcommon_names.
+    rewrite <- Hmatch_common2; cycle 1. {
+      apply StrSet.In_of_list. simpl in *.
+      change n2 with (snd (n1, n2)). now apply in_map.
+    }
+    apply Hmatch. exact Hcommon_names.
+  Qed.
 
   (* Definition 7.47 - (B.2) *)
   Definition refines_transition b1 b2 (m : NameMap.t b1 b2) :=
@@ -1231,9 +1279,17 @@ Section correctness.
     refines_transition b1 b2 m.
   Proof.
     intros Hunsat st1 st2 st1' Hmatch Hvalid1 Hvalid1' Htransition1 Hvalid2.
-    pose (st2' := transfer_state b2 m st1').
-    assert (Hmatch' : states_match_on m st1' st2') by apply transfer_state_match.
-    assert (Hvalid2' : is_valid b2 st2') by apply transfer_state_valid.
+    pose (orig_only := fun (s : @stateVar (btorEnv b2)) => negb (NameMap.has_certb m (stateName s))).
+    pose (st2' := (run_state_nexts' (filter orig_only (btorStates b2)) st2 (transfer_state b2 m st1'))).
+    assert (Hmatch' : states_match_on m st1' st2'). {
+      apply states_match_on_transfer_right with (st2 := transfer_state b2 m st1'). 
+      all: admit.
+      (* apply transfer_state_match. *)
+    }
+    assert (Hvalid2' : is_valid b2 st2'). {
+      admit.
+      (* apply transfer_state_valid. *)
+    }
     assert (Htransition2 : is_next b2 st2 st2'). {
       (* eapply query_refines_transition_unsat; eassumption. *)
       admit.
