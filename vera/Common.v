@@ -810,6 +810,46 @@ Module MySet(Import S : UsualWSetsWithDisjoint).
   Lemma subset_singleton_iff x s : Subset (singleton x) s <-> In x s.
   Proof. split; fsetdec. Qed.
 
+  Definition union_all (sets : list t) : t :=
+    List.fold_right union empty sets.
+
+  Lemma union_all_fold_symmetric sets :
+    forall acc, Equal (fold_left union sets acc) (fold_right union acc sets).
+  Proof.
+    induction sets; intros; [reflexivity|].
+    simpl. rewrite IHsets. clear IHsets. revert a acc.
+    induction sets; intros; simpl.
+    - fsetdec.
+    - rewrite IHsets. fsetdec.
+  Qed.
+
+  Lemma union_all_spec sets x :
+    In x (union_all sets) <-> exists s, List.In s sets /\ In x s.
+  Proof.
+    unfold union_all.
+    induction sets as [|s sets IH]; cbn [List.fold_right List.In].
+    - rewrite empty_iff. firstorder.
+    - rewrite union_spec, IH. firstorder subst; auto.
+  Qed.
+
+  Lemma union_all_nil : Equal (union_all nil) empty.
+  Proof. reflexivity. Qed.
+
+  Lemma union_all_cons s sets :
+    Equal (union_all (s :: sets)) (union s (union_all sets)).
+  Proof. reflexivity. Qed.
+
+  Lemma union_all_app xs ys :
+    Equal (union_all (xs ++ ys)) (union (union_all xs) (union_all ys)).
+  Proof.
+    induction xs as [|s xs IH]; simpl app.
+    - rewrite union_all_nil. fsetdec.
+    - rewrite !union_all_cons, IH. fsetdec.
+  Qed.
+
+  Lemma union_all_member s sets : List.In s sets -> Subset s (union_all sets).
+  Proof. intros Hin x Hx. apply union_all_spec. now exists s. Qed.
+
   Ltac setify_lists :=
     rewrite <- ?In_of_list in *;
     repeat match goal with
@@ -820,7 +860,17 @@ Module MySet(Import S : UsualWSetsWithDisjoint).
     rewrite ?of_list_cons in *; rewrite ?of_list_app in *.
 
   Ltac setdec :=
+    repeat match goal with
+    | H : List.In ?x ?xs |- context[of_list (map ?f ?xs)] =>
+      learn (in_map f xs x H)
+    | H : List.In ?x ?xs |- context[union_all (map ?f ?xs)] =>
+      learn (in_map f xs x H)
+    | H : @List.In t ?s ?sets |- _ => learn (union_all_member s sets H)
+    end;
     setify_lists;
+    repeat first [progress rewrite ?union_all_app in *
+                 |progress rewrite ?union_all_cons in *
+                 |progress rewrite ?union_all_nil in *];
     unfold Disjoint in *;
     (* setdec can't handle Subset under binders, so we simplify some special cases.
        (Mostly used for the (~ Subset _ _) case)

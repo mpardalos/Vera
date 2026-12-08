@@ -1224,50 +1224,13 @@ Module LocationSet <: WSets.
 
   Include MySet.
 
-  Definition union_all (sets : list t) : t :=
-    List.fold_left union sets empty.
-
-  Lemma union_all_fold_symmetric sets :
-    forall acc, Equal (fold_left union sets acc) (fold_right union acc sets).
-  Proof.
-    induction sets; intros; [reflexivity|].
-    simpl. rewrite IHsets. clear IHsets. revert a acc.
-    induction sets; intros; simpl.
-    - setdec.
-    - rewrite IHsets. setdec.
-  Qed.
-
-  Lemma union_all_spec sets loc :
-    In loc (union_all sets) <-> exists s, List.In s sets /\ In loc s.
-  Proof.
-    unfold union_all. rewrite union_all_fold_symmetric.
-    induction sets as [| s sets IH].
-    - cbn [List.fold_right List.In]. split.
-      + intros Hin. exfalso. exact (empty_spec loc Hin).
-      + intros [s [Hin _]]. contradiction.
-    - cbn [List.fold_right List.In]. rewrite union_spec, IH.
-      split.
-      + intros [Hin | [s' [Hsets Hin]]].
-        * exists s. auto.
-        * exists s'. auto.
-      + intros [s' [[Heq | Hsets] Hin]].
-        * subst s'. auto.
-        * right. exists s'. auto.
-  Qed.
-
   Lemma union_all_in_bounds ss :
     Forall InBounds ss ->
     InBounds (union_all ss).
   Proof.
-    unfold union_all. 
-    setoid_rewrite union_all_fold_symmetric.
-    assert (Hacc : InBounds empty). { intros ? H. now apply empty_spec in H. }
-    intros H.
-    generalize dependent empty.
-    induction H. all: simpl. 1: solve [trivial].
-    intros acc Hacc.
-    apply union_in_bounds.
-    all: auto.
+    induction 1; cbn [union_all List.fold_right].
+    - intros loc Hin. exfalso. exact (empty_spec loc Hin).
+    - now apply union_in_bounds.
   Qed.
 End LocationSet.
 Module LocationSetFacts := MSetFacts.Facts(LocationSet).
