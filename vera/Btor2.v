@@ -670,6 +670,29 @@ Module Abstract.
       rewrite IHvars by StrSet.setdec.
       apply run_state_init_preserves. StrSet.setdec.
     Qed.
+
+    Lemma run_state_nexts_preserves {env} l vars (cur acc : State.t) :
+      StrSet.Disjoint (StrSet.of_list (map stateName vars)) l ->
+      run_state_nexts' vars cur acc =( l )= acc.
+    Proof.
+      revert acc. induction vars as [|var vars IH]; intros acc Hfresh; [reflexivity|].
+      cbn [run_state_nexts']. rewrite IH by StrSet.setdec.
+      unfold run_state_next. destruct (stateNext var); [|reflexivity].
+      apply set_ref_preserves. cbn [stateRef Ref.refName]. StrSet.setdec.
+    Qed.
+
+    Lemma run_state_nexts_correct {env} vars (cur acc : State.t) :
+      NoDup (map stateName vars) ->
+      Forall (has_state_next cur (run_state_nexts' vars cur acc)) vars.
+    Proof.
+      revert acc. induction vars as [|var vars IH]; intros acc Hunique; [constructor|].
+      inversion Hunique as [|? ? Hfresh Htail]; subst.
+      cbn [run_state_nexts']. constructor; [|now apply IH].
+      unfold has_state_next, run_state_next. destruct (stateNext var); [|easy].
+      erewrite run_state_nexts_preserves with (l := StrSet.singleton (stateName var))
+        by (cbn [stateRef Ref.refName]; StrSet.setdec).
+      apply State.set_ref_same.
+    Qed.
   End transfers.
 
 End Abstract.

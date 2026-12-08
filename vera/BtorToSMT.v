@@ -1314,23 +1314,45 @@ Section correctness.
     refines_transition b1 b2 m.
   Proof.
     intros Hunsat st1 st2 st1' Hmatch Hvalid1 Hvalid1' Htransition1 Hvalid2.
-    pose (orig_only := fun (s : @stateVar (btorEnv b2)) => negb (NameMap.has_certb m (stateName s))).
-    pose (st2' := (run_state_nexts' (filter orig_only (btorStates b2)) st2 (transfer_state b2 m st1'))).
-    assert (Hmatch' : states_match_on m st1' st2'). {
-      apply states_match_on_transfer_right with (st2 := transfer_state b2 m st1'). 
-      all: admit.
-      (* apply transfer_state_match. *)
+    pose (private := filter (negb ∘ is_common_state m) (btorStates b2)).
+    pose (updated := run_state_nexts' private st2 (transfer_state b2 m st1')).
+    pose (final := run_operators (btorOperators b2) updated).
+    assert (Hmatch' : states_match_on m st1' final). {
+      intros s [src wf1] [dst wf2] Hpair.
+      pose proof (NameMap.no_operators_right m src dst Hpair) as Hfresh.
+      unfold final, updated.
+      erewrite run_operators_preserves with (l := StrSet.singleton dst) by (simpl; StrSet.setdec).
+      assert (Hprivate : ~ In dst (map stateName private)). {
+        intros Hin. apply in_map_iff in Hin as [var [Hname Hin]].
+        apply filter_In in Hin as [_ Habsent]. apply Bool.negb_true_iff in Habsent.
+        enough (is_common_state m var = true) by congruence.
+        unfold is_common_state. rewrite Hname.
+        apply existsb_exists. exists (src, dst). now rewrite String.eqb_refl.
+      }
+      erewrite run_state_nexts_preserves with (l := StrSet.singleton dst) by (simpl; StrSet.setdec).
+      apply transfer_state_match. exact Hpair.
     }
-    assert (Hvalid2' : is_valid b2 st2'). {
-      admit.
-      (* apply transfer_state_valid. *)
-    }
-    assert (Htransition2 : is_next b2 st2 st2'). {
-      (* eapply query_refines_transition_unsat; eassumption. *)
-      admit.
-    }
-    eauto.
-  Admitted.
+    assert (Hvalid' : is_valid b2 final) by apply run_operators_valid.
+    exists final. split; [exact Hvalid'|]. split; [|exact Hmatch'].
+    pose proof (split_filter (is_common_state m) (btorStates b2)) as Hpartition.
+    unfold is_next. rewrite Hpartition, Forall_app. split.
+    - eapply query_refines_transition_unsat; eassumption.
+    - assert (Hunique : NoDup (map stateName private)). {
+        pose proof (btorNoDupNames b2) as Hnames. disjoint_saturate.
+        apply (Permutation_map stateName) in Hpartition.
+        rewrite map_app in Hpartition. eapply Permutation_NoDup in Hpartition; [|eassumption].
+        now apply NoDup_app_iff in Hpartition as [_ [Htail _]].
+      }
+      pose proof (run_state_nexts_correct private st2 (transfer_state b2 m st1') Hunique) as Hnext.
+      apply Forall_forall. intros var Hin. rewrite Forall_forall in Hnext.
+      specialize (Hnext var Hin). apply filter_In in Hin as [Hin _].
+      unfold has_state_next in *. destruct (stateNext var); [|easy].
+      pose proof (in_map stateName _ _ Hin) as Hname.
+      pose proof (btorNoDupNames b2). disjoint_saturate.
+      unfold final. erewrite run_operators_preserves with (l := StrSet.singleton (stateName var))
+        by (cbn [stateRef Ref.refName]; StrSet.setdec).
+      exact Hnext.
+  Qed.
 
   (* Definition 7.47 - (B.1)
      Baier uses equality here, but I think we can relax that to (inverse) implication
