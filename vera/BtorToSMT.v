@@ -1247,55 +1247,94 @@ Section correctness.
     apply Hmatch. exact Hcommon_names.
   Qed.
 
+  (* The two lists are projections of one evaluation order. A constructor
+     consumes whichever definition can be evaluated from the available names. *)
+  Inductive reset_order {env} : StrSet.t -> list (@stateVar env) -> list (@operatorVar env) -> Prop :=
+  | reset_order_nil known : reset_order known [] []
+  | reset_order_state known var vars ops :
+      ~ StrSet.In (stateName var) known ->
+      StrSet.Subset (state_init_reads var) known ->
+      reset_order (StrSet.add (stateName var) known) vars ops ->
+      reset_order known (var :: vars) ops
+  | reset_order_operator known op vars ops :
+      ~ StrSet.In (operatorName op) known ->
+      StrSet.Subset (operator_reads op) known ->
+      reset_order (StrSet.add (operatorName op) known) vars ops ->
+      reset_order known vars (op :: ops).
+
+  Definition reset_stratified b :=
+    exists vars ops, Permutation (btorStates b) vars /\ Permutation (btorOperators b) ops /\
+      reset_order StrSet.empty vars ops.
+
+  Lemma reset_order_extend {env} known vars ops (fixed : StrSet.t) (seed : @State.t env) :
+    reset_order known vars ops ->
+    Forall (fun op => ~ StrSet.In (operatorName op) fixed) ops ->
+    exists final, final =( StrSet.union known fixed )= seed /\
+      Forall (fun var => ~ StrSet.In (stateName var) fixed -> has_state_init final var) vars /\
+      Forall (has_operator final) ops.
+  Proof.
+    intros Horder. revert seed.
+    induction Horder as [known|known var vars ops Hfresh Hreads _ IH|
+                         known op vars ops Hfresh Hreads _ IH]; intros seed Hops.
+    - exists seed. split; [reflexivity|auto].
+    - destruct (StrSet.mem (stateName var) fixed) eqn:Hfixed.
+      + apply StrSet.mem_spec in Hfixed.
+        destruct (IH seed Hops) as [final [Hagree [Hinits Hvalid]]].
+        exists final. split; [|split; [constructor; tauto|exact Hvalid]].
+        intros s r Hin. apply Hagree. StrSet.setdec.
+      + assert (Hprivate : ~ StrSet.In (stateName var) fixed).
+        { intro Hin. apply StrSet.mem_spec in Hin. congruence. }
+        destruct (IH (run_state_init var seed) Hops) as [final [Hagree [Hinits Hvalid]]].
+        assert (Hpres : run_state_init var seed =( StrSet.union known fixed )= seed).
+        { apply run_state_init_preserves. StrSet.setdec. }
+        exists final. split.
+        * intros s r Hin. rewrite Hagree by StrSet.setdec. now apply Hpres.
+        * split; [constructor; [|exact Hinits]|exact Hvalid]. intros _.
+          unfold has_state_init. destruct (stateInit var) as [e|] eqn:Hinit; [|easy].
+          rewrite Hagree by (cbn [stateRef Ref.refName]; StrSet.setdec).
+          rewrite run_state_init_sets, Hinit. apply eval_agree_on_reads.
+          unfold state_init_reads in Hreads. rewrite Hinit in Hreads.
+          intros s r Hin. rewrite Hagree by StrSet.setdec. symmetry. apply Hpres. StrSet.setdec.
+    - inversion Hops as [|? ? Hprivate Htail]; subst.
+      destruct (IH (run_operator op seed) Htail) as [final [Hagree [Hinits Hvalid]]].
+      assert (Hpres : run_operator op seed =( StrSet.union known fixed )= seed).
+      { apply run_operator_preserves. StrSet.setdec. }
+      exists final. split.
+      + intros s r Hin. rewrite Hagree by StrSet.setdec. now apply Hpres.
+      + split; [exact Hinits|constructor; [|exact Hvalid]].
+        unfold has_operator. rewrite Hagree by (cbn [operatorRef Ref.refName]; StrSet.setdec).
+        rewrite run_operator_sets. apply eval_agree_on_reads. unfold operator_reads in Hreads.
+        intros s r Hin. rewrite Hagree by StrSet.setdec. symmetry. apply Hpres. StrSet.setdec.
+  Qed.
+
   Theorem query_refines_reset_correct b1 b2 m :
+    reset_stratified b2 ->
     SMTLib.unsatisfiable (query_refines_reset b1 b2 m) ->
     refines_initial b1 b2 m.
   Proof.
-    intros Hunsat st1 Hvalid1 Hinitial1.
-    pose (st2 := transfer_state b2 m st1).
-    assert (Hmatch : states_match_on m st1 st2) by apply transfer_state_match.
-    assert (Hvalid2 : is_valid b2 st2) by apply transfer_state_valid.
-    assert (Hinitial_common2 : is_initial_on b2 st2 (is_common_state m)). {
-      eapply query_refines_reset_unsat; (split + idtac); eassumption.
-    }
-    pose (b2_only_states := filter (negb ∘ is_common_state m) (btorStates b2)).
-    assert (Hmatch_final : states_match_on m st1 (run_operators (btorOperators b2) (run_state_inits b2_only_states st2))). {
-      eapply states_match_on_transfer_right with (st2 := run_state_inits b2_only_states st2); expect 2. {
-        (* TODO: Should be trivial. *)
-        symmetry. apply run_operators_preserves.
-        intros dst Hin. apply StrSet.inter_spec in Hin as [Hop Hdst].
-        apply StrSet.In_of_list, in_map_iff in Hdst as [[src target] [<- Hpair]].
-        pose proof (NameMap.no_operators_right m src target Hpair). cbn in Hop. StrSet.setdec.
-      }
-      eapply states_match_on_transfer_right with (st2 := st2); expect 2. {
-        (* TODO: Should be trivial. *)
-        symmetry. apply run_state_inits_preserves.
-        apply StrSet.disjoint_of_list. unfold disjoint.
-        rewrite Forall_map, Forall_forall. intros var Hvar Hmapped.
-        apply filter_In in Hvar as [_ Hprivate].
-        apply in_map_iff in Hmapped as [[src dst] [Heq Hpair]]. cbn in Heq. subst dst.
-        apply Bool.negb_true_iff in Hprivate.
-        enough (is_common_state m var = true) by congruence.
-        apply existsb_exists. exists (src, stateName var). now rewrite String.eqb_refl.
-      }
-      exact Hmatch.
-    }
-    exists (run_operators (btorOperators b2) (run_state_inits b2_only_states st2)). unpack_goal.
-    - apply run_operators_valid.
-    - unfold is_initial.
-      rewrite (split_filter (is_common_state m) (btorStates b2)).
-      apply Forall_app. split.
-      + (* Common states. Follows from unsat query *)
-        (* uses Hmatch_final too *)
-        eapply query_refines_reset_unsat; try eassumption; apply run_operators_valid.
-      + apply Forall_forall. intros var Hvar_in.
-        apply filter_In in Hvar_in as [Hvar_in Hvar_not_common].
-        unfold has_state_init. destruct (stateInit var) eqn:E; [|easy].
-        (* TODO: Needs stratification. There is some state part-way through
-           the combos which finalizes the initializer value *)
-        admit.
-    - exact Hmatch_final.
-  Admitted.
+    intros [vars [ops [Hvars [Hops Horder]]]] Hunsat st1 Hvalid1 Hinitial1.
+    pose (fixed := StrSet.of_list (map snd (NameMap.pairs m))).
+    assert (Hfresh : Forall (fun op => ~ StrSet.In (operatorName op) fixed) ops).
+    { rewrite <- Hops, Forall_forall. intros op Hin Hfixed.
+      apply StrSet.In_of_list, in_map_iff in Hfixed as [[src dst] [Heq Hpair]].
+      cbn in Heq. subst dst. apply (NameMap.no_operators_right m _ _ Hpair).
+      now apply in_map. }
+    destruct (reset_order_extend _ _ _ fixed (transfer_state b2 m st1) Horder Hfresh)
+      as [final [Hagree [Hprivate Hvalid]]].
+    rewrite <- Hops in Hvalid. rewrite <- Hvars in Hprivate.
+    assert (Hmatch : states_match_on m st1 final).
+    { eapply states_match_on_transfer_right; [|apply transfer_state_match].
+      symmetry. intros s r Hin. apply Hagree. now apply StrSet.union_3. }
+    exists final. split; [exact Hvalid|]. split; [|exact Hmatch].
+    pose proof (query_refines_reset_unsat _ _ _ Hunsat _ _ Hmatch Hvalid1 Hinitial1 Hvalid) as Hcommon.
+    unfold is_initial_on in Hcommon. unfold is_initial. rewrite Forall_forall in *.
+    intros var Hin. destruct (is_common_state m var) eqn:Hmapped.
+    - apply Hcommon. now apply filter_In.
+    - apply Hprivate; [assumption|]. intros Hfixed.
+      apply StrSet.In_of_list, in_map_iff in Hfixed as [[src dst] [Heq Hpair]].
+      cbn in Heq. subst dst. enough (is_common_state m var = true) by congruence.
+      apply existsb_exists. exists (src, stateName var). now rewrite String.eqb_refl.
+  Qed.
 
   (* Definition 7.47 - (B.2) *)
   Definition refines_transition b1 b2 (m : NameMap.t b1 b2) :=
@@ -1442,6 +1481,7 @@ Section correctness.
   Qed.
 
   Theorem certificate_check_sound orig cert m :
+    reset_stratified cert ->
     SMTLib.unsatisfiable (query_init_state_bad cert) ->
     SMTLib.unsatisfiable (query_inductive_violation cert) ->
     SMTLib.unsatisfiable (query_refines_reset orig cert m) ->
