@@ -11,6 +11,7 @@ From Stdlib Require Import Classical.
 From Stdlib Require Import Morphisms.
 From Stdlib Require Import Relations.Relation_Operators.
 From Stdlib Require Import Relations.Operators_Properties.
+From Stdlib Require Import Sorting.Permutation.
 
 From Equations Require Import Equations.
 
@@ -1198,43 +1199,27 @@ Section correctness.
            /\ is_initial b2 st2
            /\ states_match_on m st1 st2.
 
-  Lemma run_state_inits_is_initial b st :
-    (* Needs sortedness *)
-    is_initial b (run_state_inits (btorStates b) st).
+  Lemma split_filter {A} (f : A -> bool) l :
+    Permutation l (filter f l ++ filter (fun x => negb (f x)) l).
   Proof.
-    unfold is_initial, has_state_init.
-    induction (btorStates b).
-    all: constructor. all: simpl.
-    - destruct (stateInit a); [|easy].
-      admit.
-    - revert IHl. apply Forall_impl. intros var H.
-      destruct (stateInit var); [|easy].
-      admit.
-  Abort.
+    induction l; simpl; [apply perm_nil|].
+    destruct (f a); simpl.
+    - now apply perm_skip.
+    - now apply Permutation_cons_app.
+  Qed.
 
-  Theorem query_refines_reset_correct b1 b2 m :
-    SMTLib.unsatisfiable (query_refines_reset b1 b2 m) ->
-    refines_initial b1 b2 m.
+  Lemma has_state_init_transfer {env} st1 st2 var :
+    st1 =( StrSet.singleton (stateName var) )= st2 ->
+    st1 =( state_init_reads var )= st2 ->
+    has_state_init st1 var -> has_state_init st2 var.
   Proof.
-    intros Hunsat st1 Hvalid1 Hinitial1.
-    pose (st2 := transfer_state b2 m st1).
-    assert (Hmatch : states_match_on m st1 st2) by apply transfer_state_match.
-    assert (Hvalid2 : is_valid b2 st2) by apply transfer_state_valid.
-    assert (Hinitial_common2 : is_initial_on b2 st2 (is_common_state m)). {
-      eapply query_refines_reset_unsat; (split + idtac); eassumption.
-    }
-    exists (run_operators (btorOperators b2) (run_state_inits (btorStates b2) st2)). unpack_goal.
-    - apply run_operators_valid.
-    - apply is_initial_transfer with (st1 := run_state_inits (btorStates b2) st2).
-      + symmetry. apply run_operators_preserves.
-        pose proof (btorNoDupNames b2). disjoint_saturate.
-        StrSet.setdec.
-      + symmetry. apply run_operators_preserves.
-        (* Stratification is needed here somehow *)
-        admit.
-      + admit.
-    - (* run_state_inits does not change anything in m *) admit.
-  Admitted.
+    unfold has_state_init, state_init_reads. intros Hname Hreads Heval.
+    destruct (stateInit var); [|easy].
+    rewrite <- Hname by (cbn [stateRef Ref.refName]; StrSet.setdec).
+    rewrite Heval.
+    apply eval_agree_on_reads.
+    apply Hreads.
+  Qed.
 
   Lemma states_match_on_transfer_left b1 b2 (m : NameMap.t b1 b2) st1 st1' st2 :
     st1 =( StrSet.of_list (map fst (NameMap.pairs m)))= st1' ->
@@ -1261,6 +1246,56 @@ Section correctness.
     }
     apply Hmatch. exact Hcommon_names.
   Qed.
+
+  Theorem query_refines_reset_correct b1 b2 m :
+    SMTLib.unsatisfiable (query_refines_reset b1 b2 m) ->
+    refines_initial b1 b2 m.
+  Proof.
+    intros Hunsat st1 Hvalid1 Hinitial1.
+    pose (st2 := transfer_state b2 m st1).
+    assert (Hmatch : states_match_on m st1 st2) by apply transfer_state_match.
+    assert (Hvalid2 : is_valid b2 st2) by apply transfer_state_valid.
+    assert (Hinitial_common2 : is_initial_on b2 st2 (is_common_state m)). {
+      eapply query_refines_reset_unsat; (split + idtac); eassumption.
+    }
+    pose (b2_only_states := filter (negb ∘ is_common_state m) (btorStates b2)).
+    assert (Hmatch_final : states_match_on m st1 (run_operators (btorOperators b2) (run_state_inits b2_only_states st2))). {
+      eapply states_match_on_transfer_right with (st2 := run_state_inits b2_only_states st2); expect 2. {
+        (* TODO: Should be trivial. *)
+        symmetry. apply run_operators_preserves.
+        intros dst Hin. apply StrSet.inter_spec in Hin as [Hop Hdst].
+        apply StrSet.In_of_list, in_map_iff in Hdst as [[src target] [<- Hpair]].
+        pose proof (NameMap.no_operators_right m src target Hpair). cbn in Hop. StrSet.setdec.
+      }
+      eapply states_match_on_transfer_right with (st2 := st2); expect 2. {
+        (* TODO: Should be trivial. *)
+        symmetry. apply run_state_inits_preserves.
+        apply StrSet.disjoint_of_list. unfold disjoint.
+        rewrite Forall_map, Forall_forall. intros var Hvar Hmapped.
+        apply filter_In in Hvar as [_ Hprivate].
+        apply in_map_iff in Hmapped as [[src dst] [Heq Hpair]]. cbn in Heq. subst dst.
+        apply Bool.negb_true_iff in Hprivate.
+        enough (is_common_state m var = true) by congruence.
+        apply existsb_exists. exists (src, stateName var). now rewrite String.eqb_refl.
+      }
+      exact Hmatch.
+    }
+    exists (run_operators (btorOperators b2) (run_state_inits b2_only_states st2)). unpack_goal.
+    - apply run_operators_valid.
+    - unfold is_initial.
+      rewrite (split_filter (is_common_state m) (btorStates b2)).
+      apply Forall_app. split.
+      + (* Common states. Follows from unsat query *)
+        (* uses Hmatch_final too *)
+        eapply query_refines_reset_unsat; try eassumption; apply run_operators_valid.
+      + apply Forall_forall. intros var Hvar_in.
+        apply filter_In in Hvar_in as [Hvar_in Hvar_not_common].
+        unfold has_state_init. destruct (stateInit var) eqn:E; [|easy].
+        (* TODO: Needs stratification. There is some state part-way through
+           the combos which finalizes the initializer value *)
+        admit.
+    - exact Hmatch_final.
+  Admitted.
 
   (* Definition 7.47 - (B.2) *)
   Definition refines_transition b1 b2 (m : NameMap.t b1 b2) :=
