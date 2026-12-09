@@ -291,6 +291,31 @@ Module Abstract.
         transitivity (mid s r); [apply Hleft | apply Hright]; exact Hin.
     Qed.
 
+    Lemma agree_on_union {env} l r (st st' : @t env) :
+      st =( StrSet.union l r )= st' <-> st =( l )= st' /\ st =( r )= st'.
+    Proof.
+      split.
+      - intros Hagree. split; intros s ref Hin; apply Hagree; StrSet.setdec.
+      - intros [Hl Hr] s ref Hin. apply StrSet.union_spec in Hin as [Hin|Hin]; auto.
+    Qed.
+
+    Lemma agree_on_add {env} name names (st st' : @t env) :
+      st =( StrSet.add name names )= st' <->
+      st =( StrSet.singleton name )= st' /\ st =( names )= st'.
+    Proof.
+      assert (Hnames : StrSet.Equal (StrSet.add name names)
+        (StrSet.union (StrSet.singleton name) names)) by StrSet.setdec.
+      rewrite Hnames. apply agree_on_union.
+    Qed.
+
+    Ltac unpack_agree_on :=
+      repeat match goal with
+      | H : _ =( StrSet.union _ _ )= _ |- _ => apply agree_on_union in H; destruct H
+      | H : _ =( StrSet.add _ _ )= _ |- _ => apply agree_on_add in H; destruct H
+      | |- _ =( StrSet.union _ _ )= _ => apply agree_on_union; split
+      | |- _ =( StrSet.add _ _ )= _ => apply agree_on_add; split
+      end.
+
     Lemma set_ref_same {env s} (r : Ref.t s) val (st : t) :
       set_ref r val st s r = val.
     Proof.
