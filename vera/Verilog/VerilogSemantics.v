@@ -51,6 +51,11 @@ Implicit Types (env : environment).
 
 Derive NoConfusion for Verilog.type.
 
+Definition interp_type (x : Verilog.type) : Type :=
+  match x with
+  | Logic n => XBV.xbv n
+  end.
+
 Module RegisterState.
   Definition register_state := forall var, XBV.xbv (Var.varType var).
 
@@ -84,6 +89,17 @@ Module RegisterState.
 
   Definition set_slice {w} (slice : Slice.t w) (value : XBV.xbv w) (r : register_state) : register_state :=
     set_reg (Slice.get_var slice) (XBV.set_slice (r (Slice.get_var slice)) (Slice.get_lo slice) value (Slice.wf_width slice)) r.
+
+  Equations set_target {env t} (target : Verilog.assign_target t) (value : interp_type t) (regs : register_state) : register_state :=
+    set_target (Verilog.AssignVar var) value regs :=
+      RegisterState.set_reg var value regs ;
+    set_target (Verilog.AssignBit loc wf _) value regs :=
+      RegisterState.set_location loc wf (XBV.bitOf 0 value) regs ;
+    set_target (Verilog.AssignSlice slice) value regs :=
+      RegisterState.set_slice slice value regs ;
+    set_target (@Verilog.AssignConcat w1 w2 t1 t2) value regs :=
+      set_target t1 (XBV.extr value w2 w1) (set_target t2 (XBV.extr value 0 w2) regs)
+    .
 
   Lemma set_reg_get_in var val regs :
     set_reg var val regs var = val.
@@ -791,6 +807,37 @@ Module RegisterState.
       end.
 End RegisterState.
 
+Module VerilogState.
+  Record pending_assign {env} := {
+    type : Verilog.type;
+    target : Verilog.assign_target type;
+    value : interp_type type;
+  }.
+
+  Record verilog_state {env} := {
+    current :> RegisterState.t;
+    pending : list pending_assign;
+  }.
+
+  Definition t {env} := verilog_state.
+
+  Definition clear_pending {env} (st : verilog_state) : verilog_state := {|
+    (* TODO: The goal is last-assignment-wins. I think this does it? *)
+    current := fold_right (fun assign => RegisterState.set_target (target assign) (value assign)) (current st) (pending st);
+    pending := [];
+  |}.
+
+  Definition set_immediate {env type } target value st := {|
+    current := @RegisterState.set_target env type target value (current st);
+    pending := pending st
+  |}.
+
+  Definition set_pending {env type} target value (st : verilog_state) : verilog_state := {|
+    current := current st;
+    pending := {| type := type; target := target; value := value |} :: pending st;
+  |}.
+End VerilogState.
+
 Export (notations) RegisterState.
 
 Module Sort.
@@ -1464,6 +1511,7 @@ Module Sort.
     module_items_sorted (LocationSet.of_varset (VarSet.of_list i)) (modBody v).
 End Sort.
 
+(* TODO: Rename me *)
 Module CombinationalOnly.
   Export Sort.
 
@@ -1630,11 +1678,6 @@ Module CombinationalOnly.
           else ifT
       end.
 
-  Definition interp_type (x : Verilog.type) : Type :=
-    match x with
-    | Logic n => XBV.xbv n
-    end.
-
   Equations
     eval_expr {env t} (regs: RegisterState.t) (e : Verilog.expression t) : interp_type t :=
     eval_expr regs (Verilog.UnaryOp op operand) :=
@@ -1684,28 +1727,15 @@ Module CombinationalOnly.
     eval_expr regs (Verilog.IntegerLiteral _ val) := val;
     eval_expr regs (Verilog.NamedExpression var _) := regs var.
 
-  Equations set_target {env t} (regs : RegisterState.t) (target : Verilog.assign_target t) (value : interp_type t) : RegisterState.t :=
-    set_target regs (Verilog.AssignVar var) value :=
-      RegisterState.set_reg var value regs ;
-    set_target regs (Verilog.AssignBit loc wf _) value :=
-      RegisterState.set_location loc wf (XBV.bitOf 0 value) regs ;
-    set_target regs (Verilog.AssignSlice slice) value :=
-      RegisterState.set_slice slice value regs ;
-    set_target regs (@Verilog.AssignConcat w1 w2 t1 t2) value :=
-      set_target (set_target regs t2 (XBV.extr value 0 w2)) t1 (XBV.extr value w2 w1)
-    .
-
-  (* TODO: Schedule nonblocking updates. *)
-  Definition nonblocking_assign_undefined : RegisterState.t. Admitted.
-
   Equations
-    exec_statement {env} (regs : RegisterState.t) (stmt : Verilog.statement) : RegisterState.t by struct stmt :=
-    exec_statement regs (Verilog.BlockingAssign target _ rhs) :=
-      let rhs_val := eval_expr regs rhs in
-      set_target regs target rhs_val ;
-    exec_statement regs (Verilog.NonblockingAssign target _ rhs) :=
-      nonblocking_assign_undefined;
-    exec_statement regs (Verilog.If cond ifT ifF) with (XBV.to_bv (eval_expr regs cond)) := {
+    exec_statement {env} (state : VerilogState.t) (stmt : Verilog.statement) : VerilogState.t by struct stmt :=
+    exec_statement state (Verilog.BlockingAssign target _ rhs) :=
+      let rhs_val := eval_expr (VerilogState.current state) rhs in
+      VerilogState.set_immediate target rhs_val state ;
+    exec_statement state (Verilog.NonblockingAssign target _ rhs) :=
+      let rhs_val := eval_expr (VerilogState.current state) rhs in
+      VerilogState.set_pending target rhs_val state  ;
+    exec_statement state (Verilog.If cond ifT ifF) with (XBV.to_bv (eval_expr (VerilogState.current state) cond)) := {
       | None => exec_statement regs ifF
       | Some val with BV.is_zero val => {
         | true => exec_statement regs ifF
