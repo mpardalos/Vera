@@ -1685,8 +1685,6 @@ Module CombinationalOnly.
       set_target (set_target regs t2 (XBV.extr value 0 w2)) t1 (XBV.extr value w2 w1)
     .
 
-  Definition x_conditional_undefined : RegisterState.t. Admitted.
-
   (* TODO: Schedule nonblocking updates. *)
   Definition nonblocking_assign_undefined : RegisterState.t. Admitted.
 
@@ -1698,7 +1696,7 @@ Module CombinationalOnly.
     exec_statement regs (Verilog.NonblockingAssign target _ rhs) :=
       nonblocking_assign_undefined;
     exec_statement regs (Verilog.If cond ifT ifF) with (XBV.to_bv (eval_expr regs cond)) := {
-      | None => x_conditional_undefined
+      | None => exec_statement regs ifF
       | Some val with BV.is_zero val => {
         | true => exec_statement regs ifF
         | false => exec_statement regs ifT
