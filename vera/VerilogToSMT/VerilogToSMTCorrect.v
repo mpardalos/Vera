@@ -117,7 +117,7 @@ Lemma assign_target_to_smt_valid {env} {w} tag (target : Verilog.assign_target w
     verilog_smt_match_states_partial
       (Verilog.assign_target_writes target)
       tag
-      (set_target regs target (value_from_smt (SMTLib.interp_term ρ target_smt)))
+      (RegisterState.set_target target (value_from_smt (SMTLib.interp_term ρ target_smt)) regs)
       ρ.
 Proof.
   intros Hwf * Htarget_smt.
@@ -130,7 +130,7 @@ Lemma module_item_to_smt_valid {env} tag  (mi : Verilog.module_item) :
   forall ρ t,
     transfer_module_item tag mi = inr t ->
     SMTLib.term_satisfied_by ρ t ->
-    forall r1,
+    forall (r1 : VerilogState.t),
       verilog_smt_match_states_partial
         (Verilog.module_item_reads mi)
         tag r1 ρ ->
@@ -184,12 +184,12 @@ Proof.
       [LocationSet.setdec|eassumption|].
     unpack_verilog_smt_match_states_partial.
     + setoid_rewrite H1.
-      setoid_rewrite <- Facts.exec_module_body_preserve in H; cycle 1. {
+      setoid_rewrite Facts.exec_module_body_preserve in H; cycle 1. {
         apply module_items_sorted_no_overwrite in Hsorted.
 	LocationSet.setdec.
       }
       assumption.
-    + setoid_rewrite <- Facts.exec_module_body_preserve in H0; cycle 1. {
+    + setoid_rewrite Facts.exec_module_body_preserve in H0; cycle 1. {
         apply module_items_sorted_no_overwrite in Hsorted.
 	LocationSet.setdec.
       }
@@ -243,7 +243,7 @@ Lemma transfer_module_body_exec_valid {env} inputs body : forall tag ρ q,
     module_items_sorted inputs body ->
     transfer_module_body tag body = inr q ->
     List.Forall (SMTLib.term_satisfied_by ρ) q ->
-    forall r1,
+    forall (r1 : VerilogState.t),
       verilog_smt_match_states_partial inputs tag
 	r1 ρ ->
       verilog_smt_match_states_partial
@@ -264,7 +264,7 @@ Proof.
   simpl.
   unpack_verilog_smt_match_states_partial.
   - apply module_items_sorted_no_overwrite in Hsorted.
-    rewrite <- Facts.exec_module_body_preserve by LocationSet.setdec.
+    rewrite Facts.exec_module_body_preserve by LocationSet.setdec.
     eapply module_item_to_smt_valid.
     + LocationSet.setdec.
     + eassumption.
@@ -278,7 +278,7 @@ Proof.
       * eassumption.
       * eassumption.
       * rewrite Hitem_reads. assumption.
-    + rewrite <- Facts.exec_module_item_preserve by LocationSet.setdec.
+    + rewrite Facts.exec_module_item_preserve by LocationSet.setdec.
       eassumption.
 Qed.
 
@@ -303,10 +303,10 @@ Proof.
     + eassumption.
     + eassumption.
     + eassumption.
-    + rewrite RegisterState.limit_to_regs_match_on.
+    + cbn. rewrite RegisterState.limit_to_regs_match_on.
       apply verilog_smt_match_states_execution_of_valuation_same.
-  - rewrite <- Facts.exec_module_body_preserve.
-    + rewrite RegisterState.limit_to_regs_match_on.
+  - rewrite Facts.exec_module_body_preserve.
+    + cbn. rewrite RegisterState.limit_to_regs_match_on.
       apply verilog_smt_match_states_execution_of_valuation_same.
     + symmetry.
       eapply module_items_sorted_no_overwrite.
@@ -329,7 +329,7 @@ Section Clean.
   Lemma set_target_defined {env} {w} regs (target : Verilog.assign_target w) bv :
     Verilog.assign_target_wf target ->
     RegisterState.defined_value_for (Verilog.assign_target_writes target)
-      (set_target regs target (value_from_smt bv)).
+      (RegisterState.set_target target (value_from_smt bv) regs).
   Proof.
     intros target_wf. revert regs bv.
     induction target_wf.
@@ -387,7 +387,7 @@ Section Clean.
   Qed.
 
   #[local]
-  Lemma module_item_clean {env} mi init smt :
+  Lemma module_item_clean {env} mi (init : VerilogState.t) smt :
     transfer_module_item tag mi = inr smt ->
     RegisterState.defined_value_for (Verilog.module_item_reads mi) init ->
     RegisterState.defined_value_for (Verilog.module_item_writes_blocking mi) (exec_module_item init mi).
@@ -410,7 +410,7 @@ Section Clean.
   Admitted.
 
   #[local]
-  Lemma module_body_clean {env} inputs body init smt :
+  Lemma module_body_clean {env} inputs body (init : VerilogState.t) smt :
     module_items_sorted inputs body ->
     transfer_module_body tag body = inr smt ->
     RegisterState.defined_value_for inputs init ->
@@ -426,7 +426,7 @@ Section Clean.
       rename_match (Verilog.module_item_reads hd ⊆ inputs) into Hitem_reads_in_inputs.
       rename_match (module_items_sorted (Verilog.module_item_writes_blocking hd ∪ inputs) tl) into Htl_sorted.
       RegisterState.unpack_defined_value_for.
-      + rewrite <- Facts.exec_module_body_preserve
+      + rewrite Facts.exec_module_body_preserve
           by (apply module_items_sorted_no_overwrite in Htl_sorted; LocationSet.setdec).
         eapply module_item_clean; try eassumption.
         rewrite Hitem_reads_in_inputs. exact Hinputs_defined.
@@ -434,7 +434,7 @@ Section Clean.
         RegisterState.unpack_defined_value_for.
         * eapply module_item_clean; try eassumption.
           rewrite Hitem_reads_in_inputs. exact Hinputs_defined.
-        * rewrite <- Facts.exec_module_item_preserve by (symmetry; assumption).
+        * rewrite Facts.exec_module_item_preserve by (symmetry; assumption).
           exact Hinputs_defined.
   Qed.
 
@@ -452,7 +452,7 @@ Section Clean.
     rewrite sort_module_items_stable by assumption.
     unfold Verilog.module_locations.
     assert (Hwrites_defined : RegisterState.defined_value_for (Verilog.module_writes_blocking v)
-        (exec_module_body (e // VarSet.of_list i) (Verilog.modBody v))). {
+        (exec_module_body (mk_initial_state v e) (Verilog.modBody v))). {
       eapply module_body_clean.
       all: try eassumption; expect 1.
       apply RegisterState.defined_value_for_limit_to_regs.
@@ -460,8 +460,8 @@ Section Clean.
     }
 
     assert (Hinputs_defined_after : RegisterState.defined_value_for (LocationSet.of_varset (VarSet.of_list i))
-        (exec_module_body (e // VarSet.of_list i) (Verilog.modBody v))). {
-      rewrite <- Facts.exec_module_body_preserve
+        (exec_module_body (mk_initial_state v e) (Verilog.modBody v))). {
+      rewrite Facts.exec_module_body_preserve
         by (symmetry; eapply module_items_sorted_no_overwrite; exact Hsorted).
       apply RegisterState.defined_value_for_limit_to_regs.
       exact Hinputs_defined.

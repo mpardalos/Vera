@@ -140,21 +140,21 @@ Proof.
   1: reflexivity.
   all: simp exec_module_body.
   all: match goal with
-    IH : forall (_ : LocationSet.t) (_ : execution) (_ : list module_item), _ |- _ =>
+    IH : forall (_ : LocationSet.t) (_ : VerilogState.t) (_ : list module_item), _ |- _ =>
       rename IH into IHbody
   end.
   (* TODO: Use bullets here *)
   all: expect 7.
   all: try solve [eapply IHbody; cbn in *; intuition LocationSet.setdec].
-  all: expect 3.
+  all: expect 2.
   all: apply LocationSet.disjoint_spec in Heq.
   all: rewrite Facts.exec_module_body_change_preserve.
   all: try solve [eapply IHbody; cbn in *; intuition LocationSet.setdec].
-  all: expect 6.
-  all: apply Facts.exec_module_item_preserve; cbn.
+  all: expect 4.
+  all: symmetry; apply Facts.exec_module_item_preserve; cbn.
   all: cbn in Hreads_kept.
   all: try solve [LocationSet.setdec].
-  all: expect 2.
+  all: expect 1.
   all: rewrite module_body_keep_assigns_reads; [| |eassumption]; LocationSet.setdec.
 Qed.
 

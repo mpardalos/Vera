@@ -179,7 +179,7 @@ Section semantics.
   Lemma exec_break_concat_assign {env} {w} (target : assign_target w) wf val regs :
     LocationSet.Disjoint (assign_target_writes target) (expr_reads val) ->
     exec_module_body regs (break_concat_assign (fun w t wf val => AlwaysComb (BlockingAssign t wf val)) target wf val) =
-    set_target regs target (eval_expr regs val).
+    VerilogState.set_immediate target (eval_expr regs val) regs.
   Proof.
     revert wf val regs.
     induction target as [var wt | loc bound wt | width slice wt | wh wl hi IHhi lo IHlo];
@@ -190,7 +190,7 @@ Section semantics.
     rewrite IHlo, IHhi by
       (rewrite extract_assign_rhs_reads; simpl in Hdisjoint; LocationSet.setdec).
     rewrite ! eval_extract_assign_rhs by lia.
-    rewrite (Facts.eval_expr_change_regs _ val (set_target _ _ _) regs).
+    rewrite (Facts.eval_expr_change_regs _ val (VerilogState.set_immediate _ _ _) regs).
     2: apply Facts.set_target_preserve; simpl in Hdisjoint; LocationSet.setdec.
     reflexivity.
   Qed.

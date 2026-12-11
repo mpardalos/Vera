@@ -807,6 +807,8 @@ Module RegisterState.
       end.
 End RegisterState.
 
+Export (notations) RegisterState.
+
 Module VerilogState.
   Record pending_assign {env} := {
     type : Verilog.type;
@@ -838,7 +840,7 @@ Module VerilogState.
   |}.
 End VerilogState.
 
-Export (notations) RegisterState.
+Export (coercions) VerilogState.
 
 Module Sort.
   Import Verilog.
@@ -1727,51 +1729,56 @@ Module CombinationalOnly.
     eval_expr regs (Verilog.IntegerLiteral _ val) := val;
     eval_expr regs (Verilog.NamedExpression var _) := regs var.
 
+  Fixpoint statement_size {env} (stmt : Verilog.statement) : nat :=
+    match stmt with
+    | Verilog.If _ ifT ifF => S (statement_size ifT + statement_size ifF)
+    | Verilog.Block body =>
+        S (List.fold_right (fun s n => S (statement_size s + n)) 0 body)
+    | _ => 1
+    end%nat.
+
   Equations
-    exec_statement {env} (state : VerilogState.t) (stmt : Verilog.statement) : VerilogState.t by struct stmt :=
-    exec_statement state (Verilog.BlockingAssign target _ rhs) :=
-      let rhs_val := eval_expr (VerilogState.current state) rhs in
-      VerilogState.set_immediate target rhs_val state ;
-    exec_statement state (Verilog.NonblockingAssign target _ rhs) :=
-      let rhs_val := eval_expr (VerilogState.current state) rhs in
-      VerilogState.set_pending target rhs_val state  ;
-    exec_statement state (Verilog.If cond ifT ifF) with (XBV.to_bv (eval_expr (VerilogState.current state) cond)) := {
-      | None => exec_statement regs ifF
+    exec_statement {env} (st : VerilogState.t) (stmt : Verilog.statement) : VerilogState.t by wf (statement_size stmt) lt :=
+    exec_statement st (Verilog.BlockingAssign target _ rhs) :=
+      let rhs_val := eval_expr st rhs in
+      VerilogState.set_immediate target rhs_val st ;
+    exec_statement st (Verilog.NonblockingAssign target _ rhs) :=
+      let rhs_val := eval_expr st rhs in
+      VerilogState.set_pending target rhs_val st  ;
+    exec_statement st (Verilog.If cond ifT ifF) with (XBV.to_bv (eval_expr st cond)) := {
+      | None => exec_statement st ifF
       | Some val with BV.is_zero val => {
-        | true => exec_statement regs ifF
-        | false => exec_statement regs ifT
+        | true => exec_statement st ifF
+        | false => exec_statement st ifT
       }
     };
-    exec_statement regs (Verilog.Block body) :=
-      exec_block regs body
-    where exec_block (acc : RegisterState.t) (stmts : list Verilog.statement) : RegisterState.t by struct stmts :=
-      exec_block acc [] := acc;
-      exec_block acc (s :: rest) := exec_block (exec_statement acc s) rest
+    exec_statement st (Verilog.Block []) := st;
+    exec_statement st (Verilog.Block (hd :: tl)) :=
+      exec_statement (exec_statement st hd) (Verilog.Block tl)
   .
+  Solve Obligations with (intros; cbn; lia).
 
+  (* TODO: How to handle initial and assertions *)
   Equations
-    exec_module_item {env} : RegisterState.t -> Verilog.module_item -> RegisterState.t :=
-    exec_module_item st (Initial stmt ) := _;
+    exec_module_item {env} : VerilogState.t -> Verilog.module_item -> VerilogState.t :=
+    exec_module_item st (Initial stmt ) := st;
     exec_module_item st (AlwaysComb stmt ) := exec_statement st stmt;
-    exec_module_item st (AlwaysFF stmt) := _;
-    exec_module_item st (ConcurrentAssertion expr) := _
+    exec_module_item st (AlwaysFF stmt) := exec_statement st stmt;
+    exec_module_item st (ConcurrentAssertion expr) := st;
   .
-  Admit Obligations.
 
   Equations
-    exec_module_body {env} : RegisterState.t -> list Verilog.module_item -> RegisterState.t :=
-    exec_module_body regs [] := regs;
-    exec_module_body regs (mi :: mis) :=
-      let regs' := exec_module_item regs mi in
-      exec_module_body regs' mis;
+    exec_module_body {env} : VerilogState.t -> list Verilog.module_item -> VerilogState.t :=
+    exec_module_body st [] := st;
+    exec_module_body st (mi :: mis) :=
+      let st' := exec_module_item st mi in
+      exec_module_body st' mis;
   .
 
-  Definition mk_initial_state {i o} (v : vmodule i o) (regs : RegisterState.t) : RegisterState.t :=
-    regs // VarSet.of_list i.
-
-  Lemma initial_state_same {i o1 o2} (v1 : vmodule i o1) (v2 : vmodule i o2) regs :
-    mk_initial_state v1 regs = mk_initial_state v2 regs.
-  Proof. reflexivity. Qed.
+  Definition mk_initial_state {i o} (v : vmodule i o) (regs : RegisterState.t) : @VerilogState.t (modEnv v) := {|
+    VerilogState.current := regs // VarSet.of_list i;
+    VerilogState.pending := [];
+  |}.
 
   (* We make a choice here, about how to handle non-sortable
      modules. Originally, this return `option
@@ -1965,11 +1972,8 @@ Section ExpressionFacts.
     (* Division and modulo semantics are still undefined. *)
     4,5: admit.
     all: simp eval_arithmeticop.
-    all: match goal with [ |- context[bv_binop ?op ?l ?r] ] =>
-           funelim (bv_binop op l r)
-         end.
-    all: rewrite XBV.xbv_bv_inverse in *.
-    all: crush.
+    all: simp bv_binop; rewrite !XBV.xbv_bv_inverse; cbn.
+    all: eexists; apply XBV.xbv_bv_inverse.
   Admitted.
   
   Lemma eval_bitwiseop_to_bv op w (lhs rhs : BV.bitvector w) :
@@ -2263,7 +2267,7 @@ Module Facts.
 
     Lemma set_target_preserve {env t} target value regs l :
       LocationSet.Disjoint (Verilog.assign_target_writes target) l ->
-      set_target (t:=t) regs target value =( l )= regs.
+      RegisterState.set_target (t:=t) target value regs =( l )= regs.
     Proof.
       revert value regs l.
       induction target.
@@ -2282,7 +2286,7 @@ Module Facts.
 
     Lemma set_target_match_before {env t} target value regs reference l :
       LocationSet.Disjoint (Verilog.assign_target_writes target) l ->
-      set_target (t:=t) regs target value =( l )= reference ->
+      RegisterState.set_target (t:=t) target value regs =( l )= reference ->
       regs =( l )= reference.
     Proof.
       intros Hdisjoint Hmatch loc Hloc.
@@ -2293,7 +2297,7 @@ Module Facts.
     Lemma read_target_set_target {env w} (target : Verilog.assign_target w) :
       Verilog.assign_target_wf target ->
       forall regs value,
-        read_target (set_target regs target value) target = value.
+        read_target (RegisterState.set_target target value regs) target = value.
     Proof.
       intros Hwf.
       induction Hwf; intros *; simp read_target set_target; simpl.
@@ -2311,7 +2315,7 @@ Module Facts.
     Lemma set_target_from_state {env w} (target : Verilog.assign_target w) :
       Verilog.assign_target_wf target ->
       forall regs reference,
-        set_target regs target (read_target reference target)
+        RegisterState.set_target target (read_target reference target) regs 
           =( Verilog.assign_target_writes target )=
         reference.
     Proof.
@@ -2331,11 +2335,11 @@ Module Facts.
           apply IHHwf2.
     Qed.
 
-    Lemma set_target_change_regs {env t} target value regs1 regs2 :
+    Lemma set_target_change_regs {env t} (target : Verilog.assign_target t) value regs1 regs2 :
       assign_target_wf target ->
-      set_target (t:=t) regs1 target value
+      RegisterState.set_target target value regs1
         =( Verilog.assign_target_writes target )=
-      set_target regs2 target value.
+      RegisterState.set_target target value regs2.
     Proof.
       intros target_wf.
       revert value regs1 regs2.
@@ -2352,9 +2356,9 @@ Module Facts.
           apply IHtarget_wf2.
     Qed.
 
-    Lemma set_target_change_preserve {env t} l target value regs1 regs2 :
+    Lemma set_target_change_preserve {env t} l (target : Verilog.assign_target t) value regs1 regs2 :
       regs1 =( l )= regs2 ->
-      set_target (t:=t) regs1 target value =( l )= set_target (t:=t) regs2 target value.
+      RegisterState.set_target target value regs1 =( l )= RegisterState.set_target target value regs2.
     Proof.
       revert value l regs1 regs2.
       induction target.
@@ -2371,152 +2375,107 @@ Module Facts.
   End assign_target.
 
   Section statement.
-    Lemma exec_statement_change_regs {env} stmt regs1 regs2 :
-      regs1 =(Verilog.statement_reads stmt)= regs2 ->
-      exec_statement regs1 stmt
-        =( Verilog.statement_writes_blocking stmt )=
-      exec_statement regs2 stmt.
+    Lemma exec_statement_change_preserve {env} l stmt (st1 st2 : VerilogState.t) :
+      st1 =( Verilog.statement_reads stmt )= st2 ->
+      st1 =( l )= st2 ->
+      exec_statement st1 stmt =( l )= exec_statement st2 stmt.
     Proof.
-      intros Hmatch.
-      induction stmt; expect 4.
-      2, 3, 4: admit. (* TODO: NonblockingAssign, If, Blocks *)
-      simp exec_statement in *; simpl.
-      simp exec_statement statement_reads statement_writes_blocking in *.
-      erewrite eval_expr_change_regs by eassumption.
-      apply set_target_change_regs.
-      assumption.
-    Admitted.
+      intros * Hmatch_reads Hmatch_other.
+      funelim (exec_statement st1 stmt); simp exec_statement in *; simpl in *.
+      - erewrite <- (eval_expr_change_regs _ _ st st2) by exact Hmatch_reads.
+        eapply set_target_change_preserve. exact Hmatch_other.
+      - exact Hmatch_other.
+      - RegisterState.unpack_match_on. auto.
+      - erewrite <- (eval_expr_change_regs _ _ st st2) by now RegisterState.unpack_match_on.
+        rewrite Heq. simpl.
+        apply H; now RegisterState.unpack_match_on.
+      - erewrite <- (eval_expr_change_regs _ _ st st2) by now RegisterState.unpack_match_on.
+        rewrite Heq0. simpl. rewrite Heq. simpl.
+        apply H; now RegisterState.unpack_match_on.
+      - erewrite <- (eval_expr_change_regs _ _ st st2) by now RegisterState.unpack_match_on.
+        rewrite Heq0. simpl. rewrite Heq. simpl.
+        apply H; now RegisterState.unpack_match_on.
+    Qed.
 
-    Lemma exec_statement_change_preserve {env} l stmt regs1 regs2 :
-      regs1 =( Verilog.statement_reads stmt )= regs2 ->
-      regs1 =( l )= regs2 ->
-      exec_statement regs1 stmt =( l )= exec_statement regs2 stmt.
-    Proof.
-      intros Hmatch_other Hmatch_reads.
-      destruct stmt; expect 4.
-      2, 3, 4: admit. (* TODO: NonblockingAssign, If, Blocks *)
-      simp exec_statement. simpl in *.
-      erewrite eval_expr_change_regs by eassumption.
-      eapply set_target_change_preserve.
-      exact Hmatch_reads.
-    Admitted.
-
-    Lemma exec_statement_change_preserve_reads {env} stmt regs1 regs2 :
-      regs1 =( Verilog.statement_reads stmt )= regs2 ->
-      exec_statement regs1 stmt =( Verilog.statement_reads stmt )= exec_statement regs2 stmt.
+    Lemma exec_statement_change_preserve_reads {env} stmt (st1 st2 : VerilogState.t) :
+      st1 =( Verilog.statement_reads stmt )= st2 ->
+      exec_statement st1 stmt =( Verilog.statement_reads stmt )= exec_statement st2 stmt.
     Proof. auto using exec_statement_change_preserve. Qed.
 
-    Lemma exec_statement_preserve {env} stmt regs  l :
+    Lemma exec_statement_preserve {env} stmt (st : VerilogState.t) l :
       LocationSet.Disjoint l (Verilog.statement_writes_blocking stmt) ->
-      regs =( l )= exec_statement regs stmt.
+      exec_statement st stmt =( l )= st.
     Proof.
       intros Hdisjoint.
-      induction stmt; expect 4.
-      2, 3, 4: admit. (* TODO: NonblockingAssign, If, Blocks *)
-      simp exec_statement. simpl in *. 
-      symmetry.
-      apply set_target_preserve. symmetry. exact Hdisjoint.
-    Admitted.
+      funelim (exec_statement st stmt); simpl in *.
+      - apply set_target_preserve. LocationSet.setdec.
+      - reflexivity.
+      - reflexivity.
+      - rewrite H0. apply H. all: LocationSet.setdec.
+      - apply H. LocationSet.setdec.
+      - apply H. LocationSet.setdec.
+      - apply H. LocationSet.setdec.
+    Qed.
   End statement.
 
   Section module_item.
-    Lemma exec_module_item_change_regs {env} mi regs1 regs2 :
-      regs1 =(Verilog.module_item_reads mi)= regs2 ->
-      exec_module_item regs1 mi
-        =(Verilog.module_item_writes_blocking mi)=
-      exec_module_item regs2 mi.
+    Lemma exec_module_item_change_preserve {env} mi (st1 st2 : VerilogState.t) :
+      st1 =( Verilog.module_item_reads mi )= st2 ->
+      forall l, st1 =( l )= st2 ->
+      exec_module_item st1 mi =( l )= exec_module_item st2 mi.
     Proof.
-      intros Hmatch.
-      funelim (exec_module_item regs1 mi).
-      1, 3, 4: admit. (* TODO: initial, always_ff, concurrent assertions *)
-      try rewrite <- Heqcall in *; clear Heqcall.
-      simp exec_module_item in *; simpl.
-      try solve [constructor]; expect 1.
-      simp exec_module_item module_item_reads module_item_writes_blocking expr_reads in *.
-      apply exec_statement_change_regs. assumption.
-    Admitted.
-
-    Lemma exec_module_item_change_preserve {env} mi regs1 regs2 :
-      regs1 =( Verilog.module_item_reads mi )= regs2 ->
-      forall l, regs1 =( l )= regs2 ->
-      exec_module_item regs1 mi =( l )= exec_module_item regs2 mi.
-    Proof.
-      intros Hmatch_other Hmatch_reads.
+      intros Hmatch_reads l Hmatch_other.
       destruct mi; expect 4.
-      1, 3, 4: admit. (* TODO: initial, always_ff, concurrent assertions *)
-      simpl in *; simp exec_module_item in *.
-      apply exec_statement_change_preserve; assumption.
-    Admitted.
+      all: simp exec_module_item; simpl in *.
+      - apply exec_statement_change_preserve; assumption.
+      - apply exec_statement_change_preserve; assumption.
+    Qed.
 
-    Lemma exec_module_item_change_preserve_reads {env} mi regs1 regs2 :
-      regs1 =( Verilog.module_item_reads mi )= regs2 ->
-      exec_module_item regs1 mi =( Verilog.module_item_reads mi )= exec_module_item regs2 mi.
+    Lemma exec_module_item_change_preserve_reads {env} mi (st1 st2 : VerilogState.t) :
+      st1 =( Verilog.module_item_reads mi )= st2 ->
+      exec_module_item st1 mi =( Verilog.module_item_reads mi )= exec_module_item st2 mi.
     Proof. auto using exec_module_item_change_preserve. Qed.
 
-    Lemma exec_module_item_preserve {env} mi regs l :
+    Lemma exec_module_item_preserve {env} mi (st : VerilogState.t) l :
       LocationSet.Disjoint l (Verilog.module_item_writes_blocking mi) ->
-      regs =( l )= exec_module_item regs mi.
+      exec_module_item st mi =( l )= st.
     Proof.
-      intros Hdisjoint Hexec.
-      funelim (exec_module_item regs mi);
-      try rewrite <- Heqcall in *; clear Heqcall.
-      1, 3, 4: admit. (* TODO: initial, always_ff, concurrent assertions *)
-      eapply exec_statement_preserve; eassumption.
-    Admitted.
+      intros Hdisjoint.
+      funelim (exec_module_item st mi).
+      - reflexivity.
+      - apply exec_statement_preserve. eassumption.
+      - apply exec_statement_preserve. eassumption.
+      - reflexivity.
+    Qed.
   End module_item.
 
   Section module_body.
-    Lemma exec_module_body_change_preserve {env} body regs1 regs2 :
-      regs1 =( Verilog.module_body_reads body )= regs2 ->
-      forall l, regs1 =( l )= regs2 ->
-      exec_module_body regs1 body =( l )= exec_module_body regs2 body.
+    Lemma exec_module_body_change_preserve {env} body (st1 st2 : VerilogState.t) :
+      st1 =( Verilog.module_body_reads body )= st2 ->
+      forall l, st1 =( l )= st2 ->
+      exec_module_body st1 body =( l )= exec_module_body st2 body.
     Proof.
-      revert regs1 regs2.
-      induction body; intros * Hmatch_reads l Hmatch_other.
-      - simp exec_module_body.
-      - simp exec_module_body in *. simpl in *.
-        RegisterState.unpack_match_on.
-        eapply IHbody.
-        + eapply exec_module_item_change_preserve; assumption.
-        + eapply exec_module_item_change_preserve; assumption.
+      intros * Hmatch_reads l Hmatch_other.
+      funelim (exec_module_body st1 body).
+      all: simp exec_module_body in *; expect 1.
+      simpl in *. RegisterState.unpack_match_on.
+      eauto using exec_module_item_change_preserve.
     Qed.
 
-    Lemma exec_module_body_change_regs {env} body regs1 regs2 :
-      regs1 =(Verilog.module_body_reads body)= regs2 ->
-      exec_module_body regs1 body
-        =(Verilog.module_body_writes_blocking body)=
-      exec_module_body regs2 body.
-    Proof.
-      intros Hmatch.
-      funelim (exec_module_body regs1 body); [crush|].
-      try rewrite <- Heqcall in *; clear Heqcall.
-      simp exec_module_body in *; simpl in *.
-      RegisterState.unpack_match_on.
-      - apply exec_module_body_change_preserve.
-        + apply exec_module_item_change_preserve; assumption.
-        + apply exec_module_item_change_regs; assumption.
-      - eapply H.
-        apply exec_module_item_change_preserve; assumption.
-    Qed.
-
-    Lemma exec_module_body_change_preserve_reads {env} body regs1 regs2 :
-      regs1 =( Verilog.module_body_reads body )= regs2 ->
-      exec_module_body regs1 body =( Verilog.module_body_reads body )= exec_module_body regs2 body.
+    Lemma exec_module_body_change_preserve_reads {env} body (st1 st2 : VerilogState.t) :
+      st1 =( Verilog.module_body_reads body )= st2 ->
+      exec_module_body st1 body =( Verilog.module_body_reads body )= exec_module_body st2 body.
     Proof. auto using exec_module_body_change_preserve. Qed.
 
-    Lemma exec_module_body_preserve {env} body regs l :
+    Lemma exec_module_body_preserve {env} body (st : VerilogState.t) l :
       LocationSet.Disjoint l (module_body_writes_blocking body) ->
-      regs =( l )= exec_module_body regs body.
+      exec_module_body st body =( l )= st.
     Proof.
       intros Hdisjoint.
-      funelim (exec_module_body regs body); [reflexivity|].
-      try rewrite <- Heqcall in *; clear Heqcall.
-      simpl in *.
-      try discriminate; try (some_inv; reflexivity); expect 1.
-      monad_inv.
-      rewrite <- H by LocationSet.setdec.
-      eapply exec_module_item_preserve.
-      LocationSet.setdec.
+      funelim (exec_module_body st body); simpl in *.
+      - reflexivity.
+      - rewrite H by LocationSet.setdec.
+        apply exec_module_item_preserve. LocationSet.setdec.
     Qed.
   End module_body.
 
@@ -2526,10 +2485,8 @@ Module Facts.
     Proof.
       unfold vmodule_sortable, run_vmodule, mk_initial_state.
       autodestruct_eqn E.
-      - symmetry.
-        rewrite <- exec_module_body_preserve.
-        + symmetry.
-          apply RegisterState.limit_to_regs_match_on.
+      - rewrite exec_module_body_preserve.
+        + apply RegisterState.limit_to_regs_match_on.
         + symmetry.
           apply module_items_sorted_no_overwrite.
           eapply sort_module_items_sorted.
@@ -2558,7 +2515,8 @@ Module Facts.
       - unfold run_vmodule, vmodule_sortable in *.
         destruct (sort_module_items (LocationSet.of_varset (VarSet.of_list i)) (modBody v)).
         + contradict n. eauto.
-        + unfold mk_initial_state. rewrite RegisterState.limit_to_regs_twice. reflexivity.
+        + unfold mk_initial_state. simpl.
+          rewrite RegisterState.limit_to_regs_twice. reflexivity.
     Qed.
   End vmodule.
 
