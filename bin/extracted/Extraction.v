@@ -83,7 +83,7 @@ Extraction "Vera.ml"
   EquivalenceTop.verilog_pipeline
   Verilog.Typecheck.tc_vmodule
   VerilogToSMT.expr_to_smt
-  VerilogSemantics.Sort.sort_module_items
+  Verilog.Sort.sort_module_items
   VerilogToBtor.verilog_to_btor
   BtorToSMT.query_init_state_bad
   BtorToSMT.query_inductive_violation

@@ -4,6 +4,8 @@ From Stdlib Require Import Nat.
 From Stdlib Require Import Structures.OrderedTypeEx.
 From Stdlib Require Import Structures.OrdersAlt.
 From Stdlib Require Import List.
+From Stdlib Require Streams.
+Import Streams (Stream).
 From Stdlib Require Import Sorting.Permutation.
 From Stdlib Require Import Relations.
 From Stdlib Require Import Structures.Equalities.
@@ -816,702 +818,47 @@ Module VerilogState.
     value : interp_type type;
   }.
 
-  Record verilog_state {env} := {
+  Record verilog_state {env} := Mk {
     current :> RegisterState.t;
     pending : list pending_assign;
+    assertion_failed : bool;
   }.
 
+  Definition empty {env} := {| current := RegisterState.empty; pending := []; assertion_failed := false; |}.
+
   Definition t {env} := verilog_state.
+
+  Definition of_regs {env} (regs : RegisterState.t) : verilog_state :=
+    {| current := regs; pending := []; assertion_failed := false; |}.
 
   Definition clear_pending {env} (st : verilog_state) : verilog_state := {|
     (* TODO: The goal is last-assignment-wins. I think this does it? *)
     current := fold_right (fun assign => RegisterState.set_target (target assign) (value assign)) (current st) (pending st);
     pending := [];
+    assertion_failed := assertion_failed st;
   |}.
 
   Definition set_immediate {env type } target value st := {|
     current := @RegisterState.set_target env type target value (current st);
-    pending := pending st
+    pending := pending st;
+    assertion_failed := assertion_failed st;
   |}.
 
   Definition set_pending {env type} target value (st : verilog_state) : verilog_state := {|
     current := current st;
     pending := {| type := type; target := target; value := value |} :: pending st;
+    assertion_failed := assertion_failed st;
+  |}.
+
+  Definition set_assertion_failed {env} (st : verilog_state) : verilog_state := {|
+    current := current st;
+    pending := pending st;
+    assertion_failed := true;
   |}.
 End VerilogState.
 
 Export (coercions) VerilogState.
 
-Module Sort.
-  Import Verilog.
-
-  Inductive module_items_sorted {env} : LocationSet.t -> list (Verilog.module_item) -> Prop :=
-    | module_items_sorted_nil vars : module_items_sorted vars []
-    | module_items_sorted_cons vars mi mis :
-      LocationSet.Subset (module_item_reads mi) vars ->
-      LocationSet.Disjoint (module_item_writes_blocking mi) vars ->
-      module_items_sorted (Verilog.module_item_writes_blocking mi ∪ vars) mis ->
-      module_items_sorted vars (mi :: mis)
-  .
-
-  Lemma module_items_sorted_no_overwrite {env} inputs body :
-    module_items_sorted inputs body ->
-    LocationSet.Disjoint (module_body_writes_blocking body) inputs.
-  Proof. induction 1; simpl; LocationSet.setdec. Qed.
-
-  Lemma module_items_sorted_permute_vars {env} l l' body :
-    LocationSet.Equal l l' ->
-    module_items_sorted l body ->
-    module_items_sorted l' body.
-  Proof.
-    intros Hpermute Hsorted.
-    revert l' Hpermute.
-    induction Hsorted; intros; constructor.
-    - now rewrite <- Hpermute.
-    - now rewrite <- Hpermute.
-    - apply IHHsorted. LocationSet.setdec.
-  Qed.
-
-  Global Instance Proper_module_items_sorted_Equal {env} :
-    Proper (LocationSet.Equal ==> eq ==> iff) module_items_sorted.
-  Proof.
-    intros vars vars' Hvars_eq body body' <-.
-    split; intros H.
-    - eapply module_items_sorted_permute_vars.
-      + eassumption.
-      + eassumption.
-    - eapply module_items_sorted_permute_vars.
-      + symmetry. eassumption.
-      + eassumption.
-  Qed.
-
-  #[refine]
-  Global Instance dec_module_items_sorted {env} vars ms : DecProp (module_items_sorted vars ms) :=
-    traceBracket "Check sort" _.
-  Proof.
-    revert vars.
-    induction ms as [|mi mis IH]; intros vars.
-    - left. constructor.
-    - destruct (dec (LocationSet.Subset (module_item_reads mi) vars)) as [Hreads|Hreads];
-        [|right; inversion 1; contradiction].
-      destruct (dec (LocationSet.Disjoint (module_item_writes_blocking mi) vars)) as [Hwrites|Hwrites];
-        [|right; inversion 1; contradiction].
-      destruct (IH (module_item_writes_blocking mi ∪ vars)) as [Hsorted|Hsorted].
-      + left. constructor; assumption.
-      + right. inversion 1. contradiction.
-  Defined.
-
-  Global Instance Proper_module_body_writes_blocking_Permutation_Equal {env} :
-    Proper (@Permutation module_item ==> LocationSet.Equal) module_body_writes_blocking.
-  Proof.
-    intros mis1 mis2 Hmis.
-    induction Hmis.
-    all: simpl.
-    all: LocationSet.setdec.
-  Qed.
-
-  Global Instance Proper_module_body_reads_Permutation_Equal {env} :
-    Proper (@Permutation module_item ==> LocationSet.Equal) module_body_reads.
-  Proof.
-    intros mis1 mis2 Hmis.
-    induction Hmis.
-    all: simpl.
-    all: LocationSet.setdec.
-  Qed.
-
-  Lemma module_body_writes_blocking_app {env} l1 l2 :
-    LocationSet.Equal
-      (module_body_writes_blocking (l1 ++ l2))
-      (module_body_writes_blocking l1 ∪ module_body_writes_blocking l2).
-  Proof.
-    revert l2.
-    induction l1; intros l2; simpl.
-    - LocationSet.setdec.
-    - rewrite IHl1. LocationSet.setdec.
-  Qed.
-
-  Lemma module_body_reads_app {env} l1 l2 :
-    LocationSet.Equal
-      (module_body_reads (l1 ++ l2))
-      (module_body_reads l1 ∪ module_body_reads l2).
-  Proof.
-    revert l2.
-    induction l1; intros l2; simpl.
-    - LocationSet.setdec.
-    - rewrite IHl1. LocationSet.setdec.
-  Qed.
-
-  Lemma module_items_sorted_skip {env} vars_skip vars_rest body :
-    LocationSet.Disjoint vars_skip (module_body_reads body) ->
-    module_items_sorted (vars_skip ∪ vars_rest) body ->
-    module_items_sorted vars_rest body.
-  Proof.
-    revert vars_skip vars_rest.
-    induction body; intros * Hnot_var_in Hsorted; [constructor|].
-    inv Hsorted.
-    simpl in *.
-    constructor.
-    - LocationSet.setdec.
-    - LocationSet.setdec.
-    - eapply IHbody with (vars_skip:=vars_skip).
-      + LocationSet.setdec.
-      + eapply Proper_module_items_sorted_Equal;
-          [idtac|reflexivity|eassumption].
-        LocationSet.setdec.
-  Qed.
-
-  Lemma module_items_sorted_add {env} extra inputs body :
-    LocationSet.Disjoint extra (module_body_writes_blocking body) ->
-    module_items_sorted inputs body ->
-    module_items_sorted (extra ∪ inputs) body.
-  Proof.
-    intros Hnot_read Hsorted.
-    revert extra Hnot_read.
-    induction Hsorted; intros; constructor; simpl in Hnot_read.
-    - LocationSet.setdec.
-    - LocationSet.setdec.
-    - setoid_replace
-        (module_item_writes_blocking mi ∪ extra ∪ vars)
-        with
-        (extra ∪ module_item_writes_blocking mi ∪ vars)
-        using relation LocationSet.Equal
-        by LocationSet.setdec.
-      apply IHHsorted.
-      LocationSet.setdec.
-  Qed.
-
-  Lemma module_items_sorted_skip1 {env} var_skip vars_rest body :
-    ~ LocationSet.In var_skip (module_body_reads body) ->
-    module_items_sorted ({ var_skip }%verilog ∪ vars_rest) body ->
-    module_items_sorted vars_rest body.
-  Proof.
-    intros * Hnot_in Hsorted.
-    apply module_items_sorted_skip with (vars_skip:={var_skip}).
-    - LocationSet.setdec.
-    - apply Hsorted.
-  Qed.
-
-  Lemma module_items_sorted_app {env} inputs body1 body2 :
-    module_items_sorted inputs body1 ->
-    module_items_sorted (inputs ∪ module_body_writes_blocking body1) body2 ->
-    module_items_sorted inputs (body1 ++ body2).
-  Proof.
-    intro Hsorted1.
-    revert body2.
-    induction Hsorted1; simpl; intros * Hsorted2.
-    - setoid_replace (vars ∪ LocationSet.empty) with vars
-        using relation LocationSet.Equal
-        in Hsorted2
-        by LocationSet.setdec.
-      exact Hsorted2.
-    - simpl. constructor.
-      + assumption.
-      + assumption.
-      + apply IHHsorted1.
-        setoid_replace
-          ((module_item_writes_blocking mi ∪ vars) ∪ module_body_writes_blocking mis)
-          with
-          (vars ∪ module_item_writes_blocking mi ∪ module_body_writes_blocking mis)
-          using relation LocationSet.Equal
-          by LocationSet.setdec.
-        exact Hsorted2.
-  Qed.
-
-  Lemma module_items_sorted_app_inv_head {env} inputs body1 body2 :
-    module_items_sorted inputs (body1 ++ body2) ->
-    module_items_sorted inputs body1.
-  Proof.
-    intros H.
-    remember (body1 ++ body2) as body.
-    revert body1 body2 Heqbody.
-    induction H; intros.
-    - symmetry in Heqbody. apply app_eq_nil in Heqbody.
-      destruct Heqbody as [-> ->].
-      constructor.
-    - symmetry in Heqbody. apply app_eq_cons in Heqbody.
-      destruct Heqbody as [[-> ->]|[body_middle [-> ->]]].
-      + constructor.
-      + constructor.
-        * assumption.
-        * assumption.
-        * eapply IHmodule_items_sorted.
-          reflexivity.
-  Qed.
-
-  Lemma module_items_sorted_app_inv_tail {env} inputs body1 body2 :
-    module_items_sorted inputs (body1 ++ body2) ->
-    module_items_sorted (inputs ∪ module_body_writes_blocking body1) body2.
-  Proof.
-    intros H.
-    remember (body1 ++ body2) as body.
-    revert body1 body2 Heqbody.
-    induction H; intros.
-    - symmetry in Heqbody. apply app_eq_nil in Heqbody.
-      destruct Heqbody as [-> ->].
-      constructor.
-    - symmetry in Heqbody. apply app_eq_cons in Heqbody.
-      destruct Heqbody as [[-> ->]|[body_middle [-> ->]]].
-      + simpl.
-        setoid_replace (vars ∪ { }) with vars
-          using relation LocationSet.Equal by LocationSet.setdec.
-        constructor.
-        all: assumption.
-      + simpl.
-        setoid_replace
-          (vars ∪ module_item_writes_blocking mi ∪ module_body_writes_blocking body_middle)
-          with
-          ((module_item_writes_blocking mi ∪ vars) ∪ module_body_writes_blocking body_middle)
-          using relation LocationSet.Equal
-          by LocationSet.setdec.
-        apply IHmodule_items_sorted.
-        reflexivity.
-  Qed.
-
-  Equations sort_module_items_split_ready {env}
-    (ready : LocationSet.t)
-    (chosen : list module_item)
-    (skipped : list module_item)
-    (mis : list module_item)
-    : option (LocationSet.t * list module_item * list module_item) := {
-    | ready, chosen, skipped, [] => Some (ready, chosen, skipped)
-    | ready, chosen, skipped, (mi :: mis')
-      with LocationSet.disjoint (module_item_writes_blocking mi) ready,
-           LocationSet.subset (module_item_reads mi) ready => {
-      | false, _    =>
-        (* trace ("Conflict on " ++ to_string mi) *) None (* Conflict *)
-      | true, false => (* Not ready *)
-        sort_module_items_split_ready ready chosen (mi :: skipped) mis'
-      | true, true => (* Ready *)
-        sort_module_items_split_ready (module_item_writes_blocking mi ∪ ready) (mi :: chosen) skipped mis'
-    }
-  }.
-
-  (* Having fuel for this is disgusting, yes, but we are
-     non-structurally recursing on ms.  We know that
-     sort_module_items_select_tailrec returns a smaller list than it
-     is given, but proving that at the point of the recursive call
-     means either adding a railroad pattern to see the equality and
-     use sort_module_items_select_tailrec_perm, OR making
-     sort_module_items_select_tailrec return a proof that the list it
-     returns is smaller than its argument, which is too much of a
-     change to that function.
-   *)
-  Equations sort_module_items_tailrec {env}
-    (fuel : nat)
-    (vars_ready : LocationSet.t)
-    (ms : list module_item)
-    (sorted : list module_item)
-    : option (list module_item) by struct fuel := {
-      | _, vars_ready, [], sorted => Some (rev sorted)
-      | 0, vars_ready, _, sorted => (* trace "Ran out of fuel" *) None
-      | (S fuel'), vars_ready, ms, sorted with ((* trace ("Ready: " ++ to_string vars_ready) *) sort_module_items_split_ready vars_ready [] [] ms) => {
-        | None => (* trace "Chosing failed" *) None
-        | Some (vars_ready', [], rest) =>
-          (* trace ("Chosing picked nothing in " ++ to_string rest) *) None
-        | Some (vars_ready', chosen, rest) =>
-          (* trace ("Chose " ++ to_string chosen) *) (sort_module_items_tailrec fuel' vars_ready' rest (chosen ++ sorted))
-      }
-    }.
-
-  Definition sort_module_items {env} ready body : option (list module_item) :=
-     sort_module_items_tailrec (length body) ready body [].
-
-  Lemma sort_module_items_split_ready_perm {env} ready chosen skipped mis ready' chosen' skipped' :
-    sort_module_items_split_ready ready chosen skipped mis = Some (ready', chosen', skipped') ->
-    Permutation (chosen ++ skipped ++ mis) (chosen' ++ skipped').
-  Proof.
-    funelim (sort_module_items_split_ready ready chosen skipped mis); intros Hsplit.
-    - (* Done *)
-      inv Hsplit.
-      rewrite app_nil_r.
-      (* rewrite <- ! Permutation_rev. *)
-      reflexivity.
-    - (* Skip *)
-      apply H in Hsplit. cbn in Hsplit.
-      rewrite <- Hsplit.
-      rewrite Permutation_middle.
-      rewrite Permutation_middle.
-      reflexivity.
-    - (* Ready *)
-      apply H in Hsplit. cbn in Hsplit.
-      rewrite <- Hsplit.
-      rewrite Permutation_middle.
-      reflexivity.
-    - inv Hsplit.
-  Qed.
-
-  Lemma sort_module_items_split_ready_sorted {env} initial_inputs ready chosen skipped mis ready' chosen' rest' :
-    module_items_sorted initial_inputs (rev chosen) ->
-    LocationSet.Equal (initial_inputs ∪ module_body_writes_blocking chosen) ready ->
-    sort_module_items_split_ready ready chosen skipped mis = Some (ready', chosen', rest') ->
-    module_items_sorted initial_inputs (rev chosen').
-  Proof.
-    funelim (sort_module_items_split_ready ready chosen skipped mis);
-      intros Hsorted Hready Hsplit.
-    - inv Hsplit. exact Hsorted.
-    - rewrite LocationSet.subset_spec in Heq.
-      rewrite LocationSet.disjoint_spec in Heq0.
-      eapply H.
-      + simpl. apply module_items_sorted_app.
-        * assumption.
-        * rewrite <- Permutation_rev.
-          constructor.
-          -- LocationSet.setdec.
-          -- LocationSet.setdec.
-          -- constructor.
-      + simpl. LocationSet.setdec.
-      + exact Hsplit.
-    - eapply H; eassumption.
-    - inv Hsplit.
-  Qed.
-
-  Lemma sort_module_items_split_ready_stable {env} initial_inputs ready chosen skipped mis :
-    module_items_sorted initial_inputs (rev chosen ++ mis) ->
-    LocationSet.Equal ready (initial_inputs ∪ Verilog.module_body_writes_blocking chosen) ->
-    exists ready',
-      LocationSet.Equal ready' (ready ∪ Verilog.module_body_writes_blocking mis) /\
-      sort_module_items_split_ready ready chosen skipped mis = Some (ready', rev mis ++ chosen, skipped).
-  Proof.
-    funelim (sort_module_items_split_ready ready chosen skipped mis);
-      intros Hsorted Hready_correct.
-    - exists ready. split.
-      + simpl. LocationSet.setdec.
-      + reflexivity.
-    - rewrite LocationSet.subset_spec in Heq.
-      rewrite LocationSet.disjoint_spec in Heq0.
-      simpl in H. rewrite <- app_assoc in H. simpl in H.
-      apply H in Hsorted; [|LocationSet.setdec].
-      destruct Hsorted as [ready' [Hready' Htail]].
-      (* rewrite Hready' in *. clear ready'. *)
-      rewrite Htail.
-      simpl.
-      rewrite <- app_assoc. exists ready'. split.
-      + LocationSet.setdec.
-      + reflexivity.
-    - (* Skip. Impossible *)
-      exfalso.
-      apply module_items_sorted_app_inv_tail in Hsorted. inv Hsorted.
-      rewrite <- Permutation_rev in *.
-      rewrite <- Hready_correct in H2.
-      apply LocationSet.subset_spec in H2.
-      congruence.
-    - (* Write conflict. Impossible *)
-      exfalso.
-      apply module_items_sorted_app_inv_tail in Hsorted. inv Hsorted.
-      rewrite <- Permutation_rev in *.
-      rewrite <- Hready_correct in H3.
-      apply LocationSet.disjoint_spec in H3.
-      congruence.
-  Qed.
-
-  Lemma sort_module_items_split_ready_writes {env} initial_inputs ready chosen skipped mis ready' chosen' skipped' :
-    LocationSet.Equal ready (initial_inputs ∪ module_body_writes_blocking chosen) ->
-    sort_module_items_split_ready ready chosen skipped mis = Some (ready', chosen', skipped') ->
-    LocationSet.Equal ready' (initial_inputs ∪ module_body_writes_blocking chosen').
-  Proof.
-    funelim (sort_module_items_split_ready ready chosen skipped mis); intros Hwrites_ready Hsplit.
-    - inv Hsplit. LocationSet.setdec.
-    - rewrite LocationSet.subset_spec in Heq.
-      rewrite LocationSet.disjoint_spec in Heq0.
-      eapply H in Hsplit.
-      + exact Hsplit.
-      + simpl. LocationSet.setdec.
-    - eapply H; eassumption.
-    - inv Hsplit.
-  Qed.
-
-  Theorem sort_module_items_tailrec_permutation {env} fuel body sorted body' vars_ready :
-    sort_module_items_tailrec fuel vars_ready body sorted = Some body' ->
-    Permutation (sorted ++ body) body'.
-  Proof.
-    funelim (sort_module_items_tailrec fuel vars_ready body sorted); simpl.
-    - (* Done *)
-      intros H. inv H.
-      rewrite List.app_nil_r.
-      apply Permutation_rev.
-    - (* Out of fuel *)
-      inversion 1.
-    - (* Selected nothing *)
-      inversion 1.
-    - intros Hrest.
-      apply H in Hrest. (* ; [|constructor]. *)
-      apply sort_module_items_split_ready_perm in Heq.
-      rewrite <- Hrest.
-      rewrite Heq.
-      rewrite app_assoc.
-      apply Permutation_app_tail.
-      apply Permutation_app_comm.
-    - (* Select failed *)
-      inversion 1.
-  Qed.
-
-  Theorem sort_module_items_tailrec_sorted {env} fuel initial_inputs ready body sorted_acc sorted:
-    module_items_sorted initial_inputs (rev sorted_acc) ->
-    LocationSet.Equal (initial_inputs ∪ module_body_writes_blocking sorted_acc) ready ->
-    sort_module_items_tailrec fuel ready body sorted_acc = Some sorted ->
-    module_items_sorted initial_inputs sorted.
-  Proof.
-    funelim (sort_module_items_tailrec fuel ready body sorted_acc).
-    all: simpl.
-    all: intros Hsorted Hsub Hsort.
-    - inv Hsort. exact Hsorted.
-    - inv Hsort.
-    - inv Hsort.
-    - apply H.
-      (* + constructor. *)
-      + rewrite rev_app_distr.
-        apply module_items_sorted_app.
-        * exact Hsorted.
-        * eapply sort_module_items_split_ready_sorted in Heq.
-          -- exact Heq.
-          -- constructor.
-          -- rewrite <- Permutation_rev. LocationSet.setdec.
-      + rewrite module_body_writes_blocking_app.
-        apply sort_module_items_split_ready_writes
-          with (initial_inputs:= initial_inputs ∪ module_body_writes_blocking sorted)
-          in Heq.
-        * LocationSet.setdec.
-        * simpl. LocationSet.setdec.
-      + exact Hsort.
-    - inv Hsort.
-  Qed.
-
-  Lemma sort_module_items_tailrec_stable {env} fuel initial_inputs ready sorted mis :
-    module_items_sorted initial_inputs (rev sorted ++ mis) ->
-    LocationSet.Equal ready (initial_inputs ∪ Verilog.module_body_writes_blocking sorted) ->
-    fuel >= length mis ->
-    sort_module_items_tailrec fuel ready mis sorted = Some (rev sorted ++ mis).
-  Proof.
-    funelim (sort_module_items_tailrec fuel ready mis sorted).
-    all: intros Hsorted Hready Hfuel.
-    - rewrite app_nil_r. reflexivity.
-    - simpl in Hfuel. lia.
-    - destruct sort_module_items_split_ready_stable
-        with
-          (initial_inputs:=vars_ready)
-          (ready:=vars_ready)
-          (chosen:=@nil module_item)
-          (skipped:=@nil module_item)
-          (mis:=m::l)
-        as [sorted' [Hready' Hsorted']].
-      + simpl. apply module_items_sorted_app_inv_tail in Hsorted.
-        rewrite <- Permutation_rev in Hsorted.
-        rewrite Hready.
-        exact Hsorted.
-      + simpl. LocationSet.setdec.
-      + rewrite Hsorted' in Heq. inv Heq.
-        rewrite app_nil_r in H1.
-        apply app_eq_nil in H1.
-        intuition discriminate. 
-    - destruct sort_module_items_split_ready_stable
-        with
-          (initial_inputs:=vars_ready)
-          (ready:=vars_ready)
-          (chosen:=@nil module_item)
-          (skipped:=@nil module_item)
-          (mis:=m::l)
-        as [sorted' [Hready' Hsorted']].
-      + simpl. apply module_items_sorted_app_inv_tail in Hsorted.
-        rewrite <- Permutation_rev in Hsorted.
-        rewrite Hready.
-        exact Hsorted.
-      + simpl. LocationSet.setdec.
-      + rewrite Hsorted' in Heq; inv Heq.
-        rewrite ! app_nil_r in *.
-        rewrite H2.
-        erewrite H.
-        all: try rewrite <- H2.
-        all: try rewrite ! rev_app_distr.
-        all: try rewrite rev_involutive.
-        * reflexivity.
-        * exact Hsorted.
-        * simpl in Hready'.
-          rewrite ! module_body_writes_blocking_app.
-          rewrite <- Permutation_rev.
-          simpl.
-          LocationSet.setdec.
-        * simpl. lia.
-    - destruct sort_module_items_split_ready_stable
-        with
-          (initial_inputs:=vars_ready)
-          (ready:=vars_ready)
-          (chosen:=@nil module_item)
-          (skipped:=@nil module_item)
-          (mis:=m::l)
-        as [sorted' [Hready' Hsorted']].
-      + simpl. apply module_items_sorted_app_inv_tail in Hsorted.
-        rewrite <- Permutation_rev in Hsorted.
-        rewrite Hready.
-        exact Hsorted.
-      + simpl. LocationSet.setdec.
-      + rewrite Hsorted' in Heq. inv Heq.
-  Qed.
-
-  (******************************************
-   *
-   * Topological sort specification
-   *
-   ******************************************)
-
-  Theorem sort_module_items_permutation {env} body body' vars_ready :
-    sort_module_items vars_ready body = Some body' ->
-    Permutation body body'.
-  Proof.
-    unfold sort_module_items. intros H.
-    apply sort_module_items_tailrec_permutation in H.
-    apply H.
-  Qed.
-
-  Theorem sort_module_items_sorted {env} inputs body body':
-    sort_module_items inputs body = Some body' ->
-    module_items_sorted inputs body'.
-  Proof.
-    unfold sort_module_items.
-    intros Hsort.
-    eapply sort_module_items_tailrec_sorted in Hsort.
-    - exact Hsort.
-    - apply module_items_sorted_nil.
-    - LocationSet.setdec.
-  Qed.
-
-  Theorem sort_module_items_stable {env} inputs body :
-    module_items_sorted inputs body ->
-    sort_module_items inputs body = Some body.
-  Proof.
-    unfold sort_module_items.
-    intros Hsorted.
-    erewrite sort_module_items_tailrec_stable.
-    - reflexivity.
-    - exact Hsorted.
-    - simpl. LocationSet.setdec.
-    - lia.
-  Qed.
-
-  Section map.
-    Context {env}.
-    Context
-      (f : module_item -> module_item)
-      (f_preserve_reads : forall mi, LocationSet.Equal (module_item_reads (f mi)) (module_item_reads mi))
-      (f_preserve_writes : forall mi, LocationSet.Equal (module_item_writes_blocking (f mi)) (module_item_writes_blocking mi)).
-
-    Lemma sort_module_items_split_ready_map_some ready1 ready1' ready2 chosen skipped mis chosen' skipped' :
-      LocationSet.Equal ready1 ready2 ->
-      sort_module_items_split_ready ready1 chosen skipped mis
-        = Some (ready1', chosen', skipped') ->
-      exists ready2',
-        LocationSet.Equal ready1' ready2' /\
-        sort_module_items_split_ready ready2 (map f chosen) (map f skipped) (map f mis)
-          = Some (ready2', map f chosen', map f skipped').
-     Proof.
-       funelim (sort_module_items_split_ready ready1 chosen skipped mis).
-       all: intros Hready Hsort.
-       all: simpl; simp sort_module_items_split_ready in *.
-       - inv Hsort. exists ready2. split.
-         + assumption.
-         + reflexivity.
-       - setoid_rewrite f_preserve_reads. rewrite Hready in Heq. rewrite Heq.
-         setoid_rewrite f_preserve_writes. rewrite Hready in Heq0. rewrite Heq0.
-         eapply H.
-         + rewrite f_preserve_writes, Hready. reflexivity.
-         + exact Hsort.
-       - setoid_rewrite f_preserve_reads. rewrite Hready in Heq. rewrite Heq.
-         setoid_rewrite f_preserve_writes. rewrite Hready in Heq0. rewrite Heq0.
-         apply H. all: assumption.
-       - inv Hsort.
-     Qed.
-
-    Lemma sort_module_items_split_ready_map_none ready1 ready2 chosen skipped mis :
-      LocationSet.Equal ready1 ready2 ->
-      sort_module_items_split_ready ready1 chosen skipped mis = None ->
-      sort_module_items_split_ready ready2 (map f chosen) (map f skipped) (map f mis) = None.
-     Proof.
-       funelim (sort_module_items_split_ready ready1 chosen skipped mis).
-       all: intros Hready Hsort.
-       all: simpl; simp sort_module_items_split_ready in *.
-       - inv Hsort.
-       - setoid_rewrite f_preserve_reads. rewrite Hready in Heq. rewrite Heq.
-         setoid_rewrite f_preserve_writes. rewrite Hready in Heq0. rewrite Heq0.
-         eapply H.
-         + rewrite f_preserve_writes, Hready. reflexivity.
-         + exact Hsort.
-       - setoid_rewrite f_preserve_reads. rewrite Hready in Heq. rewrite Heq.
-         setoid_rewrite f_preserve_writes. rewrite Hready in Heq0. rewrite Heq0.
-         apply H. all: assumption.
-       - setoid_rewrite f_preserve_writes. rewrite Hready in Heq. rewrite Heq.
-         reflexivity.
-     Qed.
-
-    Lemma sort_module_items_tailrec_map_some fuel inputs1 inputs2 mis sorted sorted' :
-      LocationSet.Equal inputs1 inputs2 ->
-      sort_module_items_tailrec fuel inputs1 mis sorted = Some sorted' ->
-      sort_module_items_tailrec fuel inputs2 (map f mis) (map f sorted) = Some (map f sorted').
-    Proof.
-      funelim (sort_module_items_tailrec fuel inputs1 mis sorted).
-      all: intros Hinputs_eq Hsort.
-      all: simpl; simp sort_module_items_tailrec; simpl.
-      - inv Hsort. rewrite map_rev. reflexivity.
-      - inv Hsort.
-      - inv Hsort.
-      - eapply sort_module_items_split_ready_map_some in Heq; [|exact Hinputs_eq].
-        destruct Heq as [ready2' [Hready2' Hsplit]].
-        simpl in Hsplit. rewrite Hsplit. simpl.
-        replace (f m0 :: map f l1 ++ map f sorted) with (map f (m0 :: l1 ++ sorted))
-          by now rewrite <- map_app.
-        apply H.
-        * assumption. 
-        * assumption.
-      - inv Hsort.
-    Qed.
-
-    Lemma sort_module_items_tailrec_map_none fuel inputs1 inputs2 mis sorted :
-      LocationSet.Equal inputs1 inputs2 ->
-      sort_module_items_tailrec fuel inputs1 mis sorted = None ->
-      sort_module_items_tailrec fuel inputs2 (map f mis) (map f sorted) = None.
-    Proof.
-      funelim (sort_module_items_tailrec fuel inputs1 mis sorted).
-      all: intros Hinputs_eq Hsort.
-      all: simpl; simp sort_module_items_tailrec; simpl.
-      - inv Hsort.
-      - eapply sort_module_items_split_ready_map_some in Heq; [|exact Hinputs_eq].
-        destruct Heq as [ready2' [Hready2' Hsplit]].
-        simpl in Hsplit. rewrite Hsplit.
-        reflexivity.
-      - eapply sort_module_items_split_ready_map_some in Heq; [|exact Hinputs_eq].
-        destruct Heq as [ready2' [Hready2' Hsplit]].
-        simpl in Hsplit. rewrite Hsplit. simpl.
-        replace (f m0 :: map f l1 ++ map f sorted) with (map f (m0 :: l1 ++ sorted))
-          by now rewrite <- map_app.
-        apply H.
-        + assumption.
-        + assumption.
-      - eapply sort_module_items_split_ready_map_none in Heq; [|exact Hinputs_eq].
-        simpl in Heq. rewrite Heq.
-        reflexivity.
-    Qed.
-
-    Lemma sort_module_items_map inputs mis :
-      sort_module_items inputs (map f mis)
-        = option_map (map f) (sort_module_items inputs mis).
-    Proof.
-      unfold sort_module_items.
-      rewrite length_map.
-      destruct (sort_module_items_tailrec (Datatypes.length mis) inputs mis []) eqn:Hsort; simpl.
-      - eapply sort_module_items_tailrec_map_some in Hsort; [|reflexivity]. simpl in Hsort.
-        exact Hsort.
-      - eapply sort_module_items_tailrec_map_none in Hsort; [|reflexivity]. simpl in Hsort.
-        exact Hsort.
-    Qed.
-  End map.
-
-  Definition vmodule_sortable {i o} (v : vmodule i o) : Prop :=
-    exists sorted, sort_module_items (LocationSet.of_varset (VarSet.of_list i)) (Verilog.modBody v) = Some sorted.
-
-  (* Checking that typeclasses eauto can indeed find this instance *)
-  Goal (forall i o (v : vmodule i o), DecProp (vmodule_sortable v)). typeclasses eauto. Qed.
-
-  Definition vmodule_sorted {i o} (v : vmodule i o) :=
-    module_items_sorted (LocationSet.of_varset (VarSet.of_list i)) (modBody v).
-End Sort.
 
 (* TODO: Rename me *)
 Module CombinationalOnly.
@@ -1667,8 +1014,7 @@ Module CombinationalOnly.
         | right Hle => rew _ in value
         }
       }.
-  Next Obligation. crush. Qed.
-  Next Obligation. crush. Qed.
+  Solve Obligations with crush.
 
   (* TODO: Check that ?: semantics match with standard *)
   Definition eval_conditional {w_cond w} (cond : XBV.xbv w_cond) (ifT : XBV.xbv w) (ifF : XBV.xbv w) : XBV.xbv w :=
@@ -1758,79 +1104,181 @@ Module CombinationalOnly.
   .
   Solve Obligations with (intros; cbn; lia).
 
-  (* TODO: How to handle initial and assertions *)
-  Equations
-    exec_module_item {env} : VerilogState.t -> Verilog.module_item -> VerilogState.t :=
-    exec_module_item st (Initial stmt ) := st;
-    exec_module_item st (AlwaysComb stmt ) := exec_statement st stmt;
-    exec_module_item st (AlwaysFF stmt) := exec_statement st stmt;
-    exec_module_item st (ConcurrentAssertion expr) := st;
-  .
+  Section exec_top.
+    Variable init : bool.
+    Equations
+      exec_module_item {env} : VerilogState.t -> Verilog.module_item -> VerilogState.t :=
+      exec_module_item st (Initial stmt) with init := {
+        | true => exec_statement st stmt;
+        | false => st;
+      };
+      exec_module_item st (AlwaysComb stmt) := exec_statement st stmt;
+      exec_module_item st (AlwaysFF stmt) := exec_statement st stmt;
+      exec_module_item st (ConcurrentAssertion expr) :=
+        match XBV.to_bv (eval_expr st expr) with
+        | None => VerilogState.set_assertion_failed st
+        | Some bv => if BV.is_zero bv then VerilogState.set_assertion_failed st else st
+        end
+    .
 
-  Equations
-    exec_module_body {env} : VerilogState.t -> list Verilog.module_item -> VerilogState.t :=
-    exec_module_body st [] := st;
-    exec_module_body st (mi :: mis) :=
-      let st' := exec_module_item st mi in
-      exec_module_body st' mis;
-  .
+    Equations
+      exec_module_body {env} : VerilogState.t -> list Verilog.module_item -> VerilogState.t :=
+      exec_module_body st [] := st;
+      exec_module_body st (mi :: mis) :=
+        let st' := exec_module_item st mi in
+        exec_module_body st' mis;
+    .
 
-  Definition mk_initial_state {i o} (v : vmodule i o) (regs : RegisterState.t) : @VerilogState.t (modEnv v) := {|
-    VerilogState.current := regs // VarSet.of_list i;
-    VerilogState.pending := [];
-  |}.
+    Definition run_cycle {env}
+        (body : list Verilog.module_item)
+        (input_names : list Var.t)
+        (input_vals : RegisterState.t)
+        (st : VerilogState.t)
+        : VerilogState.t :=
+      VerilogState.clear_pending (exec_module_body
+        (VerilogState.of_regs (fold_right
+          (fun input => RegisterState.set_reg input (input_vals input))
+          (VerilogState.current st) input_names))
+        body).
 
-  (* We make a choice here, about how to handle non-sortable
-     modules. Originally, this return `option
-     RegisterState.t`. Non-sortable modules (writes to inputs,
-     multiple drivers, combinational loops) would "abort".  The
-     `option` types were quite annoying to deal with, and we need
-     special versions of all our operators (`_ =?( _ )?= _` rather
-     than `_ =( _ )= _` to handle them).
+  End exec_top.
 
-     Instead of exposing the option types on this function, we can
-     kind of "push" the `None`s into the RegisterState, by returning
-     a sentinel "empty" state.
-  *)
+  Inductive reachable (Pinput : RegisterState.t -> Prop) {i o} (v : vmodule i o)
+      : @VerilogState.t (modEnv v) -> Prop :=
+  | ReachableInitial input_vals :
+      Pinput input_vals ->
+      reachable Pinput v (run_cycle true (modBody v) i input_vals VerilogState.empty)
+  | ReachableStep st input_vals :
+      reachable Pinput v st ->
+      Pinput input_vals ->
+      reachable Pinput v (run_cycle false (modBody v) i input_vals st).
 
-  Definition run_vmodule {i o} (v : vmodule i o) (inputs : RegisterState.t) : RegisterState.t :=
-    match sort_module_items (LocationSet.of_varset (VarSet.of_list i)) (Verilog.modBody v) with
-    | None => mk_initial_state v inputs
-    | Some sorted => exec_module_body (mk_initial_state v inputs) sorted
-    end.
+  Definition reachable_safe Pinput {i o} (v : vmodule i o) :=
+    forall st, reachable Pinput v st ->
+      VerilogState.assertion_failed st = false.
+      
+  Inductive reachable2 (Pinput : RegisterState.t -> Prop) {i o} (v1 v2 : vmodule i o)
+      : @VerilogState.t (modEnv v1) -> @VerilogState.t (modEnv v2) -> Prop :=
+  | ReachableInitial2 input_vals :
+      Pinput input_vals ->
+      reachable2 Pinput v1 v2
+        (run_cycle true (modBody v1) i input_vals VerilogState.empty)
+        (run_cycle true (modBody v2) i input_vals VerilogState.empty)
+  | ReachableStep2 st1 st2 input_vals :
+      reachable2 Pinput v1 v2 st1 st2 ->
+      Pinput input_vals ->
+      reachable2 Pinput v1 v2
+        (run_cycle false (modBody v1) i input_vals st1)
+        (run_cycle false (modBody v2) i input_vals st2).
 
-  Global Instance Proper_run_vmodule_match_on {i o} (v : vmodule i o) :
-    Proper
-      (RegisterState.match_on (LocationSet.of_varset (VarSet.of_list i)) ==> eq)
-      (run_vmodule v).
+  Lemma reachable2_sym Pinput {i o} (v1 v2 : vmodule i o) st1 st2 :
+    reachable2 Pinput v1 v2 st1 st2 -> reachable2 Pinput v2 v1 st2 st1.
   Proof.
-    intros r1 r2 Heq.
-    unfold run_vmodule.
-    unfold mk_initial_state.
-    autodestruct.
-    - rewrite Heq. reflexivity.
-    - rewrite Heq. reflexivity.
+    intro Hreach.
+    induction Hreach; constructor; assumption.
   Qed.
 
-  Notation execution := RegisterState.t.
+  Lemma reachable2_middle Pinput {i o} (v1 v2 v3 : vmodule i o) st1 st3 :
+    reachable2 Pinput v1 v3 st1 st3 ->
+    exists st2, reachable2 Pinput v1 v2 st1 st2 /\ reachable2 Pinput v2 v3 st2 st3.
+  Proof.
+    intro Hreach.
+    induction Hreach as [input Hin | prev1 prev3 input Hprev [prev2 [Hleft Hright]] Hin].
+    - exists (run_cycle true (modBody v2) i input VerilogState.empty). split; constructor; assumption.
+    - exists (run_cycle false (modBody v2) i input prev2). split; constructor; assumption.
+  Qed.
 
-  (* This might often be called "ad-mitted", but we would like to
-     avoid that word because it shows up when grepping for
-     ad-mit. Permit is close enough. *)
-  Definition execution_permitted {i o} (v : vmodule i o) (e : execution) :=
-    run_vmodule v e =( module_locations v )= e.
+  Lemma reachable2_self_iff Pinput {i o} (v : vmodule i o) st :
+    reachable2 Pinput v v st st <-> reachable Pinput v st.
+  Proof.
+    split; induction 1; now constructor.
+  Qed.
 
-  Infix "⇓" := execution_permitted (at level 20) : verilog_scope.
+  Section coinductive.
+    CoFixpoint run_cycles {env} (sorted : list Verilog.module_item) (input_names : list Var.t)
+        (is_init : bool) (st : VerilogState.t) (inputs : Streams.Stream RegisterState.t)
+        : Streams.Stream VerilogState.t :=
+      let next := run_cycle is_init sorted input_names (Streams.hd inputs) st in
+      Streams.Cons next (run_cycles sorted input_names false next (Streams.tl inputs)).
 
-  Definition execution_not_x (e : execution) name :=
-    ~ XBV.has_x (e name).
+    Definition run_vmodule {i o} (v : vmodule i o) (istream : Stream RegisterState.t) : Stream VerilogState.t :=
+      run_cycles (modBody v) i true VerilogState.empty istream.
 
-  Definition execution_no_exes_for C (e : execution) :=
-    forall var, C var -> execution_not_x e var.
+    CoInductive Always {A} (P : A -> Prop) (s : Stream A) : Prop := {
+      Now : P (Streams.hd s); Later : Always P (Streams.tl s)
+    }.
 
-  Global Instance Proper_execution_no_exes_for :
-    Proper (pointwise_relation Var.t iff ==> eq ==> iff) execution_no_exes_for.
-  Proof. repeat intro. subst. crush. Qed.
+    Lemma by_reachability {i o} (v : vmodule i o) P Pinput :
+      (forall st, reachable Pinput v st -> P st) <->
+      (forall istream, Always Pinput istream -> Always P (run_vmodule v istream)).
+    Proof.
+      unfold run_vmodule. split.
+      - intros Hstates istream Hinputs.
+        assert (Hreach : reachable Pinput v
+          (run_cycle true (modBody v) i (Streams.hd istream) VerilogState.empty))
+          by (constructor; apply Now; assumption).
+        revert istream Hinputs Hreach.
+        generalize (@VerilogState.empty (modEnv v)) as st.
+        generalize true as is_init.
+        cofix IH. intros is_init st istream Hinputs Hreach. constructor.
+        + apply Hstates. exact Hreach.
+        + apply IH.
+          * apply Later. assumption.
+          * apply ReachableStep; [assumption | apply Now, Later; assumption].
+      - intros Hstreams st Hreach.
+        (* Any admissible continuation can follow the finite run reaching st. *)
+        assert (Hrun : forall tail, Always Pinput tail ->
+          Always P (Streams.Cons st (run_cycles (modBody v) i false st tail))).
+        { induction Hreach as [input Hin | prev input Hprev IH Hin]; intros tail Htail.
+          - pose proof (Hstreams (Streams.Cons input tail) ltac:(constructor; assumption)) as H.
+            constructor; [apply (Now _ _ H) | apply (Later _ _ H)].
+          - pose proof (IH (Streams.Cons input tail) ltac:(constructor; assumption)) as H.
+            pose proof (Later _ _ H) as Hstep.
+            constructor; [apply (Now _ _ Hstep) | apply (Later _ _ Hstep)]. }
+        destruct Hreach as [input Hin | prev input Hprev Hin];
+          pose (repeat := cofix repeat : Stream RegisterState.t := Streams.Cons input repeat);
+          assert (Hrepeat : Always Pinput repeat) by (cofix IH; constructor; assumption);
+          exact (Now _ _ (Hrun repeat Hrepeat)).
+    Qed.
+
+    Lemma by_reachability2 {i o} (v1 v2 : vmodule i o) P Pinput :
+      (forall st1 st2, reachable2 Pinput v1 v2 st1 st2 -> P st1 st2) <->
+      (forall istream, Always Pinput istream ->
+        Always (fun '(st1, st2) => P st1 st2)
+          (Streams.zipWith pair (run_vmodule v1 istream) (run_vmodule v2 istream))).
+    Proof.
+      unfold run_vmodule. split.
+      - intros Hstates istream Hinputs.
+        assert (Hreach : reachable2 Pinput v1 v2
+          (run_cycle true (modBody v1) i (Streams.hd istream) VerilogState.empty)
+          (run_cycle true (modBody v2) i (Streams.hd istream) VerilogState.empty))
+          by (constructor; apply Now; assumption).
+        revert istream Hinputs Hreach.
+        generalize (@VerilogState.empty (modEnv v1)) as st1.
+        generalize (@VerilogState.empty (modEnv v2)) as st2.
+        generalize true as is_init.
+        cofix IH. intros is_init st2 st1 istream Hinputs Hreach. constructor.
+        + apply Hstates. exact Hreach.
+        + apply IH.
+          * apply Later. assumption.
+          * apply ReachableStep2; [assumption | apply Now, Later; assumption].
+      - intros Hstreams st1 st2 Hreach.
+        assert (Hrun : forall tail, Always Pinput tail ->
+          Always (fun '(s1, s2) => P s1 s2) (Streams.Cons (st1, st2)
+            (Streams.zipWith pair (run_cycles (modBody v1) i false st1 tail)
+                                  (run_cycles (modBody v2) i false st2 tail)))).
+        { induction Hreach as [input Hin | prev1 prev2 input Hprev IH Hin]; intros tail Htail.
+          - pose proof (Hstreams (Streams.Cons input tail) ltac:(constructor; assumption)) as H.
+            constructor; [exact (Now _ _ H) | exact (Later _ _ H)].
+          - pose proof (IH (Streams.Cons input tail) ltac:(constructor; assumption)) as H.
+            pose proof (Later _ _ H) as Hstep.
+            constructor; [exact (Now _ _ Hstep) | exact (Later _ _ Hstep)]. }
+        destruct Hreach as [input Hin | prev1 prev2 input Hprev Hin];
+          pose (repeat := cofix repeat : Stream RegisterState.t := Streams.Cons input repeat);
+          assert (Hrepeat : Always Pinput repeat) by (cofix IH; constructor; assumption);
+          exact (Now _ _ (Hrun repeat Hrepeat)).
+    Qed.
+  End coinductive.
 
   Equations
     eval_expr_static {env t} (e : Verilog.expression t) : option (interp_type t) :=
@@ -2419,106 +1867,67 @@ Module Facts.
   End statement.
 
   Section module_item.
-    Lemma exec_module_item_change_preserve {env} mi (st1 st2 : VerilogState.t) :
+    Lemma exec_module_item_change_preserve {env} is_init mi (st1 st2 : VerilogState.t) :
       st1 =( Verilog.module_item_reads mi )= st2 ->
       forall l, st1 =( l )= st2 ->
-      exec_module_item st1 mi =( l )= exec_module_item st2 mi.
+      exec_module_item is_init st1 mi =( l )= exec_module_item is_init st2 mi.
     Proof.
       intros Hmatch_reads l Hmatch_other.
-      destruct mi; expect 4.
-      all: simp exec_module_item; simpl in *.
+      funelim (exec_module_item is_init st1 mi); simp exec_module_item.
       - apply exec_statement_change_preserve; assumption.
+      - apply exec_statement_change_preserve; assumption.
+      - autodestruct; exact Hmatch_other.
       - apply exec_statement_change_preserve; assumption.
     Qed.
 
-    Lemma exec_module_item_change_preserve_reads {env} mi (st1 st2 : VerilogState.t) :
+    Lemma exec_module_item_change_preserve_reads {env} is_init mi (st1 st2 : VerilogState.t) :
       st1 =( Verilog.module_item_reads mi )= st2 ->
-      exec_module_item st1 mi =( Verilog.module_item_reads mi )= exec_module_item st2 mi.
+      exec_module_item is_init st1 mi =( Verilog.module_item_reads mi )= exec_module_item is_init st2 mi.
     Proof. auto using exec_module_item_change_preserve. Qed.
 
-    Lemma exec_module_item_preserve {env} mi (st : VerilogState.t) l :
+    Lemma exec_module_item_preserve {env} is_init mi (st : VerilogState.t) l :
       LocationSet.Disjoint l (Verilog.module_item_writes_blocking mi) ->
-      exec_module_item st mi =( l )= st.
+      exec_module_item is_init st mi =( l )= st.
     Proof.
       intros Hdisjoint.
-      funelim (exec_module_item st mi).
-      - reflexivity.
+      funelim (exec_module_item is_init st mi).
       - apply exec_statement_preserve. eassumption.
+      - apply exec_statement_preserve. eassumption.
+      - autodestruct; reflexivity.
       - apply exec_statement_preserve. eassumption.
       - reflexivity.
     Qed.
   End module_item.
 
   Section module_body.
-    Lemma exec_module_body_change_preserve {env} body (st1 st2 : VerilogState.t) :
+    Lemma exec_module_body_change_preserve {env} is_init body (st1 st2 : VerilogState.t) :
       st1 =( Verilog.module_body_reads body )= st2 ->
       forall l, st1 =( l )= st2 ->
-      exec_module_body st1 body =( l )= exec_module_body st2 body.
+      exec_module_body is_init st1 body =( l )= exec_module_body is_init st2 body.
     Proof.
       intros * Hmatch_reads l Hmatch_other.
-      funelim (exec_module_body st1 body).
+      funelim (exec_module_body is_init st1 body).
       all: simp exec_module_body in *; expect 1.
       simpl in *. RegisterState.unpack_match_on.
       eauto using exec_module_item_change_preserve.
     Qed.
 
-    Lemma exec_module_body_change_preserve_reads {env} body (st1 st2 : VerilogState.t) :
+    Lemma exec_module_body_change_preserve_reads {env} is_init body (st1 st2 : VerilogState.t) :
       st1 =( Verilog.module_body_reads body )= st2 ->
-      exec_module_body st1 body =( Verilog.module_body_reads body )= exec_module_body st2 body.
+      exec_module_body is_init st1 body =( Verilog.module_body_reads body )= exec_module_body is_init st2 body.
     Proof. auto using exec_module_body_change_preserve. Qed.
 
-    Lemma exec_module_body_preserve {env} body (st : VerilogState.t) l :
+    Lemma exec_module_body_preserve {env} is_init body (st : VerilogState.t) l :
       LocationSet.Disjoint l (module_body_writes_blocking body) ->
-      exec_module_body st body =( l )= st.
+      exec_module_body is_init st body =( l )= st.
     Proof.
       intros Hdisjoint.
-      funelim (exec_module_body st body); simpl in *.
+      funelim (exec_module_body is_init st body); simpl in *.
       - reflexivity.
       - rewrite H by LocationSet.setdec.
         apply exec_module_item_preserve. LocationSet.setdec.
     Qed.
   End module_body.
-
-  Section vmodule.
-    Lemma run_vmodule_preserve_inputs {i o} (v : vmodule i o) e :
-      run_vmodule v e =( LocationSet.of_varset (VarSet.of_list i) )= e.
-    Proof.
-      unfold vmodule_sortable, run_vmodule, mk_initial_state.
-      autodestruct_eqn E.
-      - rewrite exec_module_body_preserve.
-        + apply RegisterState.limit_to_regs_match_on.
-        + symmetry.
-          apply module_items_sorted_no_overwrite.
-          eapply sort_module_items_sorted.
-          eassumption.
-      - apply RegisterState.limit_to_regs_match_on.
-    Qed.
-
-    Lemma sortable_decidable {i o} (v : vmodule i o) : { vmodule_sortable v } + { ~ vmodule_sortable v}.
-    Proof.
-      unfold vmodule_sortable.
-      destruct
-        (sort_module_items
-          (LocationSet.of_varset (VarSet.of_list i))
-          (modBody v)).
-      - left. eexists. reflexivity.
-      - right. intros [? ?]. discriminate.
-    Qed.
-
-    Lemma run_vmodule_permitted {i o} (v : vmodule i o) e:
-      v ⇓ run_vmodule v e.
-    Proof.
-      unfold "⇓".
-      destruct (sortable_decidable v).
-      - setoid_rewrite run_vmodule_preserve_inputs at 2.
-        reflexivity.
-      - unfold run_vmodule, vmodule_sortable in *.
-        destruct (sort_module_items (LocationSet.of_varset (VarSet.of_list i)) (modBody v)).
-        + contradict n. eauto.
-        + unfold mk_initial_state. simpl.
-          rewrite RegisterState.limit_to_regs_twice. reflexivity.
-    Qed.
-  End vmodule.
 
   Lemma set_reg_swap var1 var2 x1 x2 regs :
     var1 <> var2 ->
@@ -2538,30 +1947,40 @@ Module DefinedEquivalence.
   Declare Scope verilog.
   Local Open Scope verilog.
 
-  Record clean_module {i o} (v : vmodule i o) := MkCleanModule { 
-    defined_outputs : forall e,
-      RegisterState.defined_value_for (LocationSet.of_varset (VarSet.of_list (Verilog.module_inputs v))) e ->
-      RegisterState.defined_value_for (module_locations v) (run_vmodule v e)
-  }.
+  Definition clean_module {i o} (v : vmodule i o) := forall st,
+    reachable (RegisterState.defined_value_for (LocationSet.of_varset (VarSet.of_list i))) v st ->
+    RegisterState.defined_value_for (module_locations v) st.
 
-  Definition defined_equivalence {i o} (v1 v2 : Verilog.vmodule i o) : Prop :=
-      forall init,
-        RegisterState.defined_value_for (LocationSet.of_varset (VarSet.of_list i)) init ->
-        (run_vmodule v1 init =( LocationSet.of_varset (VarSet.of_list o) )= run_vmodule v2 init).
+  Definition defined_equivalence {i o} (v1 v2 : Verilog.vmodule i o) : Prop := forall (st1 : @VerilogState.t (modEnv v1)) (st2 : @VerilogState.t (modEnv v2)),
+    reachable2 (RegisterState.defined_value_for (LocationSet.of_varset (VarSet.of_list i))) v1 v2 st1 st2 ->
+    st1 =( LocationSet.of_varset (VarSet.of_list o) )= st2.
 
   Infix "~~" := defined_equivalence (at level 20) : verilog_scope.
 
   Lemma defined_equivalence_sym {i o} (v1 v2 : vmodule i o):
     v1 ~~ v2 ->
     v2 ~~ v1.
-  Proof. unfold "~~". symmetry. auto. Qed.
+  Proof.
+    unfold "~~". intros H * Hreachable.
+    symmetry. apply H. apply reachable2_sym. exact Hreachable.
+  Qed.
 
   Lemma defined_equivalence_trans {i o} (v1 v2 v3 : vmodule i o):
     v1 ~~ v2 -> v2 ~~ v3 -> v1 ~~ v3.
-  Proof. unfold "~~". intros. etransitivity. all: auto. Qed.
+  Proof.
+    intros H12 H23 st1 st3 Hreach.
+    destruct (reachable2_middle _ _ v2 _ _ _ Hreach) as [st2 [Hleft Hright]].
+    transitivity (VerilogState.current st2).
+    - exact (H12 st1 st2 Hleft).
+    - exact (H23 st2 st3 Hright).
+  Qed.
 
   Lemma defined_equivalence_refl {i o} (v : vmodule i o) : v ~~ v.
-  Proof. unfold "~~". intros. reflexivity. Qed.
+  Proof.
+    intros st st' Hreachable2.
+    enough (st = st') by (subst; reflexivity).
+    induction Hreachable2; subst; reflexivity.
+  Qed.
 
   Add Parametric Relation {i o} :
     (Verilog.vmodule i o) defined_equivalence
@@ -2578,21 +1997,32 @@ Module ExactEquivalence.
   Local Open Scope verilog.
 
   Definition exact_equivalence {i o} (v1 v2 : Verilog.vmodule i o) : Prop :=
-    forall init, run_vmodule v1 init =( LocationSet.of_varset (VarSet.of_list o))= run_vmodule v2 init.
+    forall st1 st2, reachable2 (fun _ => True) v1 v2 st1 st2 ->
+      st1 =( LocationSet.of_varset (VarSet.of_list o) )= st2.
 
   Infix "~~~" := exact_equivalence (at level 20) : verilog_scope.
 
   Lemma exact_equivalence_sym {i o} (v1 v2 : vmodule i o) :
-    v1 ~~~ v2 ->
-    v2 ~~~ v1.
-  Proof. unfold "~~~". intros H. symmetry. auto. Qed.
+    v1 ~~~ v2 -> v2 ~~~ v1.
+  Proof.
+    intros H st2 st1 Hreach. symmetry. apply H, reachable2_sym, Hreach.
+  Qed.
 
   Lemma exact_equivalence_trans {i o} (v1 v2 v3 : vmodule i o) :
     v1 ~~~ v2 -> v2 ~~~ v3 -> v1 ~~~ v3.
-  Proof. unfold "~~~". intros H. etransitivity; eauto. Qed.
+  Proof.
+    intros H12 H23 st1 st3 Hreach.
+    destruct (reachable2_middle _ _ v2 _ _ _ Hreach) as [st2 [Hleft Hright]].
+    transitivity (VerilogState.current st2).
+    - exact (H12 st1 st2 Hleft).
+    - exact (H23 st2 st3 Hright).
+  Qed.
 
   Lemma exact_equivalence_refl {i o} (v : vmodule i o) : v ~~~ v.
-  Proof. constructor; reflexivity. Qed.
+  Proof.
+    intros st st' Hreach. enough (st = st') by (subst; reflexivity).
+    induction Hreach; subst; reflexivity.
+  Qed.
 
   Add Parametric Relation {i o} :
     (Verilog.vmodule i o) exact_equivalence
@@ -2601,27 +2031,56 @@ Module ExactEquivalence.
     transitivity proved by exact_equivalence_trans
     as exact_equivalence_rel.
 
-  Lemma equal_exact_equivalence {i o} (v1 v2 : vmodule i o) :
-    run_vmodule v1 = run_vmodule v2 ->
+  (* TODO: This requires preserving all registers.
+     Works for some passes, not for DropUnused *)
+  Lemma exact_by_output_equality {i o} (v1 v2 : vmodule i o) :
+    (forall init regs,
+      VerilogState.current (VerilogState.clear_pending
+        (exec_module_body init (VerilogState.of_regs regs) (modBody v1))) =
+      VerilogState.current (VerilogState.clear_pending
+        (exec_module_body init (VerilogState.of_regs regs) (modBody v2)))) ->
     v1 ~~~ v2.
-  Proof. unfold "~~~", "⇓". intros <-. reflexivity. Qed.
+  Proof.
+    intros Hbody st1 st2 Hreach.
+    enough (VerilogState.current st1 = VerilogState.current st2) as Heq
+      by (rewrite Heq; reflexivity).
+    induction Hreach as [input _ | prev1 prev2 input Hprev IH _].
+    - apply Hbody.
+    - unfold run_cycle. rewrite IH. apply Hbody.
+  Qed.
+  Check exact_by_output_equality.
+
+  Lemma equal_exact_equivalence {i o} (v1 v2 : vmodule i o) :
+    (forall istream, Streams.map VerilogState.current (run_vmodule v1 istream) =
+                     Streams.map VerilogState.current (run_vmodule v2 istream)) ->
+    v1 ~~~ v2.
+  Proof.
+    intros Hequal. unfold exact_equivalence. apply (proj2 (by_reachability2 v1 v2 _ _)).
+    intros istream _.
+    specialize (Hequal istream). revert Hequal.
+    generalize (run_vmodule v1 istream), (run_vmodule v2 istream).
+    cofix IH. intros [st1 left] [st2 right] Hequal. constructor.
+    - apply (f_equal (@Streams.hd _)) in Hequal. cbn in Hequal |- *.
+      rewrite Hequal. reflexivity.
+    - apply IH. exact (f_equal (@Streams.tl _) Hequal).
+  Qed.
 
   Import DefinedEquivalence.
 
   Lemma exact_equivalence_defined_equivalence {i o} (v1 v2 : vmodule i o) :
-    v1 ~~~ v2 ->
-    v1 ~~ v2.
-  Proof. unfold "~~~", "~~". easy. Qed.
-
-  Lemma exact_by_output_equality {i o} (v1 v2 : vmodule i o) :
-    (forall initial, run_vmodule v1 initial =( LocationSet.of_varset (VarSet.of_list o) )= run_vmodule v2 initial) ->
-    v1 ~~~ v2.
-  Proof. intros H. exact H. Qed.
+    v1 ~~~ v2 -> v1 ~~ v2.
+  Proof.
+    intros H st1 st2 Hreach. apply H. induction Hreach; constructor; auto.
+  Qed.
 
   (* a ~~~ b -> b ~~ c -> a ~~ c *)
   Global Instance Proper_defined_equivalence_exact_equivalence {i o} :
     Proper
       (@exact_equivalence i o ==> @exact_equivalence i o ==> iff)
       (defined_equivalence).
-  Proof. unfold "~~~", "~~". solve_proper. Qed.
+  Proof.
+    intros a b Hab c d Hcd.
+    apply exact_equivalence_defined_equivalence in Hab, Hcd.
+    now rewrite Hab, Hcd.
+  Qed.
 End ExactEquivalence.

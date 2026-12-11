@@ -3,7 +3,6 @@ Import Verilog.Verilog.
 Import Verilog.Notations.
 From vera Require Import Variables.
 From vera Require VerilogSemantics.
-Import VerilogSemantics.Sort.
 From vera Require Import VerilogSMT.
 From vera Require Import VerilogSimpl.
 From vera Require Import BreakBlocks.
@@ -77,65 +76,8 @@ Infix "∘" := Pass.compose (at level 20, right associativity) : pass_scope.
 
 Local Open Scope pass.
 
-Section sort.
-  Import SigTNotations.
-
-  Program Definition sort_module_body {i o} (v : vmodule i o)
-    : string
-      + {
-        sorted : list module_item
-        & sort_module_items (LocationSet.of_varset (VarSet.of_list (module_inputs v))) (modBody v) = Some sorted
-      } :=
-    match sort_module_items (LocationSet.of_varset (VarSet.of_list (module_inputs v))) (modBody v) with
-    | None => inl "Module not sortable"
-    | Some sorted => inr (sorted; _)
-    end.
-
-  Lemma sort_module_body_spec {i o} (v : vmodule i o) sorted Hsort :
-    sort_module_body v = inr (sorted; Hsort) ->
-    sort_module_items
-      (LocationSet.of_varset (VarSet.of_list (module_inputs v)))
-      (modBody v) = Some sorted.
-  Proof.
-    unfold sort_module_body.
-    destruct (sort_module_items
-                (LocationSet.of_varset (VarSet.of_list (module_inputs v)))
-                (modBody v)) eqn:E;
-      intros; congruence.
-  Qed.
-
-  #[refine]
-  Definition sort_vmodule {i o} (v : vmodule i o) : string + vmodule i o :=
-    traceBracket ("Sort " ++ modName v) (
-      let* (sorted_body; Hsort) := sort_module_body v in
-      ret {|
-        modName := modName v;
-        modBody := sorted_body;
-      |}
-    ).
-  Proof. all: destruct v; assumption. Defined.
-  
-  Theorem sort_vmodule_exact_equivalence {i o} (v1 v2 : vmodule i o) :
-    sort_vmodule v1 = inr v2 ->
-    v1 ~~~ v2.
-  Proof.
-    unfold sort_vmodule. intros H.
-    simpl in H. monad_inv.
-    pose proof (sort_module_body_spec _ _ _ E) as Hsort.
-    apply equal_exact_equivalence; try reflexivity; expect 1.
-    unfold run_vmodule. simpl.
-    unfold module_inputs in *; simpl in *.
-    apply functional_extensionality.
-    intros regs. rewrite Hsort.
-    rewrite sort_module_items_stable
-      by eauto using sort_module_items_sorted.
-    reflexivity.
-  Qed.
-End sort.
-
 Definition verilog_pipeline : Pass.t :=
-  Pass.Mk "Sort" (@sort_vmodule) (@sort_vmodule_exact_equivalence)
-  ∘ Pass.Mk "BreakBlocks" (@break_blocks_vmodule) (@break_blocks_exact_equivalence)
+  Pass.Mk "BreakBlocks" (@break_blocks_vmodule) (@break_blocks_exact_equivalence)
   ∘ Pass.Mk "BreakConcatAssigns" (@break_concat_assigns_vmodule) (@break_concat_assigns_exact_equivalence)
   ∘ Pass.Mk "DropUnused" (@drop_unused) (@drop_unused_exact_equivalence)
   ∘ Pass.pure "Simpl" (@simpl_vmodule) (@simpl_vmodule_exact_equivalence)

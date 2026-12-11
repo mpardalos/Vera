@@ -84,18 +84,6 @@ Section definition.
     | [] => inr []
   }.
 
-  Definition break_concat_assigns_vmodule {i o} (v : vmodule i o) : string + vmodule i o :=
-    traceBracket ("Break concat assigns " ++ Verilog.modName v) (
-      assert_dec (vmodule_sorted v) "Unsorted module in break_concat_assigns";;
-      let* body := break_concat_assigns_module_body (modBody v) in
-      ret {|
-        modName := modName v;
-      modEnv := modEnv v;
-        modBody := body;
-        modWfIODisjoint := modWfIODisjoint v;
-        modWfInputsNoDup := modWfInputsNoDup v;
-        modWfOutputsNoDup := modWfOutputsNoDup v;
-      |}).
 End definition.
 
 Section accessed.
@@ -287,6 +275,19 @@ Section sort.
   Qed.
 End sort.
 
+Definition break_concat_assigns_vmodule {i o} (v : vmodule i o) : string + vmodule i o :=
+  traceBracket ("Break concat assigns " ++ modName v) (
+    let* (body; Hbreak) := sum_with_eqn (break_concat_assigns_module_body (modBody v)) in
+    inr {|
+      modName := modName v;
+      modEnv := modEnv v;
+      modBody := body;
+      module_body_sorted := break_concat_assigns_sorted _ _ _ (module_body_sorted v) Hbreak;
+      modWfIODisjoint := modWfIODisjoint v;
+      modWfInputsNoDup := modWfInputsNoDup v;
+      modWfOutputsNoDup := modWfOutputsNoDup v;
+    |}).
+
 Theorem break_concat_assigns_exact_equivalence {i o} (v1 v2 : vmodule i o) :
   break_concat_assigns_vmodule v1 = inr v2 ->
   v1 ~~~ v2.
@@ -294,13 +295,9 @@ Proof.
   unfold break_concat_assigns_vmodule. simpl.
   intros Hbreak.
   monad_inv.
-  rename_match (vmodule_sorted v1) into Hsorted.
+  pose proof (module_body_sorted v1) as Hsorted.
   apply exact_by_output_equality.
-  intros initial.
-  unfold run_vmodule; simpl.
-  rewrite ! sort_module_items_stable.
-  - erewrite <- exec_break_concat_assigns_module_body by eassumption.
-    reflexivity.
-  - eapply break_concat_assigns_sorted; eassumption.
-  - exact Hsorted.
+  intros init regs. cbn [modBody].
+  erewrite exec_break_concat_assigns_module_body by eassumption.
+  reflexivity.
 Qed.

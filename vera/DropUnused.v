@@ -27,7 +27,7 @@ Local Open Scope string.
 Local Open Scope list.
 Local Open Scope verilog_scope.
 
-Import EqNotations.
+Import EqNotations SigTNotations.
 Arguments N.add _ _ : simpl never.
 Arguments N.sub _ _ : simpl never.
 
@@ -72,45 +72,6 @@ Equations module_body_keep_assigns {env} :
       let* (dropped', body') := module_body_keep_assigns keep body in
       inr (dropped', ConcurrentAssertion expr :: body')
 }.
-
-Definition drop_unused1 {i o} (v : vmodule i o) : result (LocationSet.t * vmodule i o) :=
-  traceBracket ("Drop unused (iteration) " ++ Verilog.modName v) (
-    let external_vars :=
-      LocationSet.union
-        (LocationSet.of_varset (VarSet.of_list i))
-        (LocationSet.of_varset (VarSet.of_list o)) in
-    let keep_locations :=
-        (external_vars ∪ module_body_reads (modBody v)) in
-    let* (dropped, v') := module_body_keep_assigns keep_locations (modBody v) in
-    inr (dropped, {|
-      modName := modName v;
-      modEnv := modEnv v;
-      modBody := v';
-      modWfIODisjoint := modWfIODisjoint v;
-      modWfInputsNoDup := modWfInputsNoDup v;
-      modWfOutputsNoDup := modWfOutputsNoDup v;
-    |})
-  ).
-
-Fixpoint drop_unused_rec {i o} (fuel : nat) (v : vmodule i o) : result (vmodule i o) :=
-  match fuel with
-  | 0 => ret v
-  | S n =>
-    let* (dropped, m') := drop_unused1 v in
-    if LocationSet.is_empty (trace ("Dropped " ++ to_string (LocationSet.cardinal dropped) ++ " locations") dropped)
-    then ret m'
-    else drop_unused_rec n m'
-  end.
-
-Definition drop_unused {i o} (v : vmodule i o) : result (vmodule i o) :=
-  traceBracket ("Drop unused " ++ Verilog.modName v) (
-    assert_dec
-      (Sort.module_items_sorted
-        (LocationSet.of_varset (VarSet.of_list (Verilog.module_inputs v)))
-        (modBody v))
-      "Unsorted module in drop_internal";;
-    drop_unused_rec (List.length (modBody v)) v
-  ).
 
 Lemma module_body_keep_assigns_reads {env} keep dropped body body' :
   module_body_reads body ⊆ keep ->
@@ -180,32 +141,49 @@ Proof.
   all: rewrite module_body_keep_assigns_reads; [| |eassumption]; LocationSet.setdec.
 Qed.
 
-Lemma drop_unused1_transfer_sorted {i o} dropped (v1 v2 : vmodule i o) :
-  drop_unused1 v1 = inr (dropped, v2) ->
-  vmodule_sorted v1 ->
-  vmodule_sorted v2.
-Proof.
-  intros Hdrop Hsorted.
-  destruct v1, v2.
-  unfold drop_unused1 in Hdrop.
-  simpl in *.
-  monad_inv.
-  eapply module_body_keep_assigns_sorted. 2: eassumption.
-  - LocationSet.setdec.
-  - exact Hsorted.
-Qed.
+Definition drop_unused1 {i o} (v : vmodule i o) : result (LocationSet.t * vmodule i o) :=
+  traceBracket ("Drop unused (iteration) " ++ Verilog.modName v) (
+    let external_vars :=
+      LocationSet.union
+        (LocationSet.of_varset (VarSet.of_list i))
+        (LocationSet.of_varset (VarSet.of_list o)) in
+    let keep_locations :=
+        (external_vars ∪ module_body_reads (modBody v)) in
+    let* ((dropped, v'); Hkeep) := sum_with_eqn (module_body_keep_assigns keep_locations (modBody v)) in
+    inr (dropped, {|
+      modName := modName v;
+      modEnv := modEnv v;
+      modBody := v';
+      module_body_sorted := module_body_keep_assigns_sorted keep_locations dropped _ (modBody v) v'
+        ltac:(unfold keep_locations; LocationSet.setdec) Hkeep (module_body_sorted v);
+      modWfIODisjoint := modWfIODisjoint v;
+      modWfInputsNoDup := modWfInputsNoDup v;
+      modWfOutputsNoDup := modWfOutputsNoDup v;
+    |})).
+
+Fixpoint drop_unused_rec {i o} (fuel : nat) (v : vmodule i o) : result (vmodule i o) :=
+  match fuel with
+  | 0 => ret v
+  | S n =>
+    let* (dropped, m') := drop_unused1 v in
+    if LocationSet.is_empty (trace ("Dropped " ++ to_string (LocationSet.cardinal dropped) ++ " locations") dropped)
+    then ret m'
+    else drop_unused_rec n m'
+  end.
+
+Definition drop_unused {i o} (v : vmodule i o) : result (vmodule i o) :=
+  traceBracket ("Drop unused " ++ Verilog.modName v) (
+    drop_unused_rec (List.length (modBody v)) v
+  ).
 
 Lemma drop_unused1_exact_equivalence {i o} dropped (v1 v2 : vmodule i o) :
-  vmodule_sorted v1 ->
   drop_unused1 v1 = inr (dropped, v2) ->
   v1 ~~~ v2.
 Proof.
-  intros Hsorted H.
+  intros H.
   apply exact_by_output_equality.
   unfold run_vmodule, mk_initial_state.
   intros.
-  rewrite sort_module_items_stable by exact Hsorted.
-  rewrite sort_module_items_stable by (eapply drop_unused1_transfer_sorted; eassumption).
   destruct v1, v2. unfold drop_unused1 in *. simpl in *.
   monad_inv.
   symmetry.
@@ -225,7 +203,7 @@ Proof.
   generalize (Datatypes.length (modBody v1)). intro fuel.
   intros H.
   monad_inv.
-  revert v1 v2 m H.
+  revert v1 v2 H.
   induction fuel.
   all: intros.
   all: simpl in H.
@@ -234,6 +212,5 @@ Proof.
   - eapply drop_unused1_exact_equivalence; eassumption.
   - transitivity v.
     + eapply drop_unused1_exact_equivalence; eassumption.
-    + apply IHfuel; [|eassumption].
-      eapply drop_unused1_transfer_sorted; eassumption.
+    + eapply IHfuel; eassumption.
 Qed.

@@ -1,7 +1,5 @@
 From vera Require Import Verilog.
 From vera Require Import Variables.
-From vera Require VerilogSemantics.
-Import VerilogSemantics.Sort.
 From vera Require Import VerilogSMT.
 From vera Require Import Common.
 From vera Require VerilogToSMT.

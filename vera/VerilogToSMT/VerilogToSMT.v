@@ -34,8 +34,6 @@ From vera Require Import VerilogSMT.
 From vera Require Import SMTLib.
 From vera Require Import Decidable.
 From vera Require Import Tactics.
-From vera Require VerilogSemantics.
-Import VerilogSemantics.Sort.
 
 Import ListNotations.
 Import CommonNotations.
@@ -287,9 +285,6 @@ Definition assert_permutation {A} `{forall (x y : A), DecProp (x = y)}
 
 Definition verilog_to_smt {i o} (name_tag : VarTag) (vmodule : Verilog.vmodule i o) : result SMTLib.query :=
   traceBracket ("To SMT " ++ Verilog.modName vmodule) (
-    assert_dec
-      (module_items_sorted (LocationSet.of_varset (VarSet.of_list i)) (Verilog.modBody vmodule))
-      "Module items unsorted"%string;;
     assert_dec
       (LocationSet.of_varset (VarSet.of_list o) ⊆ Verilog.module_writes_blocking vmodule)%verilog
       "Undriven outputs"%string;;

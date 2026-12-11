@@ -210,7 +210,6 @@ Proof.
   unfold "⇓" in Hvalid.
   RegisterState.unpack_match_on.
   repeat unfold mk_initial_state, run_vmodule in *.
-  rewrite ! sort_module_items_stable in * by eassumption.
   eapply transfer_module_body_exec_satisfiable; eauto.
   apply execution_match_on_verilog_smt_match_states_partial.
   unfold Verilog.module_locations in Hvalid.
@@ -294,7 +293,7 @@ Proof.
   intros * Hsorted Hall_driven Htransfer Hsat.
   unfold "⇓".
   repeat unfold mk_initial_state, run_vmodule in *.
-  rewrite sort_module_items_stable by assumption. simpl.
+  simpl.
   eapply verilog_smt_match_states_partial_execution_match_on.
   unfold Verilog.module_locations.
   setoid_rewrite Hall_driven.
@@ -444,12 +443,11 @@ Section Clean.
   Proof.
     unfold verilog_to_smt. simpl.
     intros Htransf. monad_inv.
-    rename_match (module_items_sorted _ _) into Hsorted.
+    pose proof (Verilog.module_body_sorted v) as Hsorted.
     rename_match (LocationSet.of_varset (VarSet.of_list o) ⊆ Verilog.module_writes_blocking v) into Houtputs_driven.
     constructor.
     intros * Hinputs_defined.
     unfold run_vmodule, mk_initial_state.
-    rewrite sort_module_items_stable by assumption.
     unfold Verilog.module_locations.
     assert (Hwrites_defined : RegisterState.defined_value_for (Verilog.module_writes_blocking v)
         (exec_module_body (mk_initial_state v e) (Verilog.modBody v))). {
@@ -486,7 +484,7 @@ Theorem verilog_to_smt_correct {i o} tag (v : Verilog.vmodule i o) smt :
     (fun ρ => v ⇓ execution_of_valuation tag ρ).
 Proof.
   unfold verilog_to_smt.
-  intros Htransf ρ. simpl in Htransf.
+  intros Htransf ρ. pose proof (Verilog.module_body_sorted v) as Hsorted. simpl in Htransf.
   monad_inv. simpl in *.
   split.
   all: intros H.

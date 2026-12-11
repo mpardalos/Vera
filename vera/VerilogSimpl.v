@@ -102,14 +102,63 @@ Proof.
     + admit. (* TODO: Blocks *)
 Admitted.
 
-#[refine]
+Lemma equalized_shiftop_reads_reads_Equal {env} w1 w2 op (lhs : expression (Logic w1)) (rhs : expression (Logic w2)) :
+  LocationSet.Equal (expr_reads (equalized_shiftop op lhs rhs)) (expr_reads lhs ∪ expr_reads rhs).
+Proof. reflexivity. Qed.
+
+Lemma simpl_expr_reads_Equal {env} w (e : expression w) :
+  LocationSet.Equal (expr_reads (simpl_expr e)) (expr_reads e).
+Proof.
+  funelim (simpl_expr e); clear Heqcall.
+  all: simpl.
+  all: repeat match goal with
+       | [ H : LocationSet.Equal (expr_reads (simpl_expr _)) (expr_reads _) |- _ ] =>
+         rewrite H
+       end.
+  all: try LocationSet.setdec.
+  all: expect 1. (* BitSelect *)
+  destruct idx.
+  all: simpl in *; simp simpl_expr in *; simpl in *.
+  all: try rewrite ! H.
+  all: try reflexivity.
+  all: expect 1.
+  destruct (dec (w1 = w2)); simpl in *.
+  all: rewrite H.
+  all: reflexivity.
+Qed.
+
+Lemma simpl_statement_accesses {env} (s : statement) :
+  LocationSet.Equal (statement_reads (simpl_statement s)) (statement_reads s) /\
+  LocationSet.Equal (statement_writes_blocking (simpl_statement s)) (statement_writes_blocking s).
+Proof.
+  induction s as [| |w cond ifT ifF [Htr Htw] [Hfr Hfw]|body Hbody].
+  - split; [apply simpl_expr_reads_Equal | reflexivity].
+  - split; [apply simpl_expr_reads_Equal | reflexivity].
+  - cbn. rewrite simpl_expr_reads_Equal, Htr, Hfr, Htw, Hfw. split; reflexivity.
+  - induction Hbody as [|stmt body [Hr Hw] _ [IHr IHw]].
+    + split; reflexivity.
+    + cbn in *. rewrite Hr, Hw, IHr, IHw. split; reflexivity.
+Qed.
+
+#[program]
 Definition simpl_vmodule {i o} (v : vmodule i o) : vmodule i o :=
   traceBracket ("Simplify " ++ Verilog.modName v) {|
     Verilog.modName := Verilog.modName v;
     Verilog.modEnv := Verilog.modEnv v;
     Verilog.modBody := simpl_module_body (Verilog.modBody v);
+    Verilog.modWfIODisjoint := modWfIODisjoint v;
+    Verilog.modWfInputsNoDup := modWfInputsNoDup v;
+    Verilog.modWfOutputsNoDup := modWfOutputsNoDup v;
   |}.
-Proof. all: destruct v; assumption. Defined.
+Next Obligation.
+  apply Sort.sort_module_items_sorted with (body := simpl_module_body (modBody v)).
+  unfold simpl_module_body. rewrite Sort.sort_module_items_map.
+  - rewrite Sort.sort_module_items_stable by apply module_body_sorted. reflexivity.
+  - intros [stmt | stmt | stmt | expr]; cbn;
+      first [apply simpl_statement_accesses | apply simpl_expr_reads_Equal].
+  - intros [stmt | stmt | stmt | expr]; cbn;
+      first [apply simpl_statement_accesses | reflexivity].
+Qed.
 
 From vera Require Import VerilogSemantics.
 Import (notations) RegisterState.
@@ -219,31 +268,6 @@ Proof.
   all: reflexivity.
 Qed.
 
-Lemma equalized_shiftop_reads_reads_Equal {env} w1 w2 op (lhs : expression (Logic w1)) (rhs : expression (Logic w2)) :
-  LocationSet.Equal (expr_reads (equalized_shiftop op lhs rhs)) (expr_reads lhs ∪ expr_reads rhs).
-Proof. reflexivity. Qed.
-
-Lemma simpl_expr_reads_Equal {env} w (e : expression w) :
-  LocationSet.Equal (expr_reads (simpl_expr e)) (expr_reads e).
-Proof.
-  funelim (simpl_expr e); clear Heqcall.
-  all: simpl.
-  all: repeat match goal with
-       | [ H : LocationSet.Equal (expr_reads (simpl_expr _)) (expr_reads _) |- _ ] =>
-         rewrite H
-       end.
-  all: try LocationSet.setdec.
-  all: expect 1. (* BitSelect *)
-  destruct idx.
-  all: simpl in *; simp simpl_expr in *; simpl in *.
-  all: try rewrite ! H.
-  all: try reflexivity.
-  all: expect 1.
-  destruct (dec (w1 = w2)); simpl in *.
-  all: rewrite H.
-  all: reflexivity.
-Qed.
-
 Lemma simpl_vmodule_correct init {i o} (v : vmodule i o) :
   run_vmodule (simpl_vmodule v) init = run_vmodule v init.
 Proof.
@@ -287,7 +311,5 @@ Import ExactEquivalence.
 Theorem simpl_vmodule_exact_equivalence {i o} (v : vmodule i o) :
   simpl_vmodule v ~~~ v.
 Proof.
-  apply exact_by_output_equality.
-  intros initial. rewrite simpl_vmodule_correct.
-  reflexivity.
+  apply equal_exact_equivalence. intro istream. now rewrite simpl_vmodule_correct.
 Qed.

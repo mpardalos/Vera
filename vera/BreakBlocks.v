@@ -1,6 +1,6 @@
 From vera Require Import Verilog.
 From vera Require Import VerilogSemantics.
-From vera Require Import Common.
+From vera Require Import Common Variables Decidable.
 Import Verilog.
 Implicit Types (env : environment).
 Import ExactEquivalence.
@@ -47,10 +47,13 @@ Definition break_always_ff_module_body {env} (body : list module_item) : string 
 Definition break_blocks_vmodule {i o} (v : vmodule i o) : string + vmodule i o :=
   traceBracket ("Break always_ff " ++ modName v) (
     let* body := break_always_ff_module_body (modBody v) in
+    let* Hsorted := assert_dec (module_items_sorted (LocationSet.of_varset (VarSet.of_list i)) body)
+      "Splitting blocks produced an unsorted module" in
     inr {|
       modName := modName v;
       modEnv := modEnv v;
       modBody := body;
+      module_body_sorted := Hsorted;
       modWfIODisjoint := modWfIODisjoint v;
       modWfInputsNoDup := modWfInputsNoDup v;
       modWfOutputsNoDup := modWfOutputsNoDup v;

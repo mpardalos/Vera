@@ -8,7 +8,7 @@ From vera Require VerilogToSMT.
 From vera Require VerilogToSMT.VerilogToSMTCorrect.
 From vera Require Import VerilogEquivalence.
 From vera Require VerilogSemantics.
-Import VerilogSemantics.Sort (vmodule_sortable).
+Import Verilog.Sort (vmodule_sortable).
 From vera Require Import Tactics.
 From vera Require Import Decidable.
 
@@ -503,9 +503,7 @@ Lemma verilog_to_smt_checks {i o} tag (v : Verilog.vmodule i o) smt :
   VerilogToSMT.verilog_to_smt tag v = inr smt ->
   verilog_to_smt_checked v.
 Proof.
-  intros H.
-  unfold VerilogToSMT.verilog_to_smt in H. simpl in H. monad_inv.
-  constructor; assumption.
+  intros _. constructor. apply Verilog.module_body_sorted.
 Qed.
 
 Record equivalence_query_checked {i o} (v1 v2 : Verilog.vmodule i o) :=
